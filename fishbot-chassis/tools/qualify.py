@@ -50,7 +50,7 @@ def check(build, export):
         files[name] = path.read_bytes()
     files["sdkconfig"] = (root / "sdkconfig").read_bytes()
     for name in ("sdkconfig.defaults", "sdkconfig.defaults.esp32s3",
-                 "partitions.csv", "tools/sdk.lock.json"):
+                 "partitions.csv", "tools/sdk.lock.json", "tools/idf-python.lock"):
         files[name] = (root / name).read_bytes()
     inputs = configure.read_inputs()
     profile = configure.digest(inputs)

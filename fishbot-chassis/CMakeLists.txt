@@ -8,6 +8,7 @@ set_property(
     PROPERTY
         CMAKE_CONFIGURE_DEPENDS
             tools/sdk.lock.json
+            tools/idf-python.lock
             tools/sdk.py
             sdkconfig.defaults
             sdkconfig.defaults.esp32s3

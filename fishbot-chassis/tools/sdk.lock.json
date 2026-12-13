@@ -33,5 +33,6 @@
   },
   "tools_json_sha256": "aa4269374b34b2e53838f3cc0c8fe05cd34d4251dba3fa2e978ce285bc167b86",
   "xtensa-esp-elf": "esp-15.2.0_20251204",
-  "qemu-xtensa": "esp_develop_9.2.2_20260417"
+  "qemu-xtensa": "esp_develop_9.2.2_20260417",
+  "idf_python_lock_sha256": "5d81d9301e8478ff385a40cd9362a5fad44e43b14081a2bc5794386cb0b0bcf7"
 }

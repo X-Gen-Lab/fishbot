@@ -1,6 +1,6 @@
 # 可复验构建
 
-Linux x86-64 或 WSL2 Ubuntu，建议在 Linux 文件系统的独立检出中运行。需要 Git、Python 3.12、Ninja、CMake 3.22 或更新版本、GCC/G++、Clang、libslirp0 和 ESP-IDF 官方列出的主机工具。已验证的版本组合见每次导出的 build-manifest.json。若系统默认 Python 不同，先让 python3 指向带 venv 与 pip 的 3.12 解释器。本文命令均从 fishbot-chassis 开始。
+Linux x86-64 或 WSL2 Ubuntu，建议在 Linux 文件系统的独立检出中运行。需要 Git、Python 3.12、Ninja、CMake 3.22 或更新版本、GCC/G++、Clang、libslirp0、libsdl2-2.0-0、libpixman-1-0、libgcrypt20 和 ESP-IDF 官方列出的主机工具。已验证的版本组合见每次导出的 build-manifest.json。若系统默认 Python 不同，先让 python3 指向带 venv 与 pip 的 3.12 解释器。本文命令均从 fishbot-chassis 开始。
 
 ## 主机
 
@@ -41,7 +41,7 @@ python tools/qualify.py --build build --inspect
 python tools/qemu.py --build build --log build/qemu.log
 ~~~
 
-源标签、28 个递归子模块、工具索引及交叉编译器由 [sdk.py](../tools/sdk.py) 复核。软件目标使用最小闭包，禁止网络组件和仿真单元进入产品。C99 是领域源码约束，SDK 组件使用其要求的 C 模式。分区表偏移 0x8000，NVS 0x9000，唯一 factory App 位于 0x10000，容量 2 MiB。没有无线组件，不分配专用 PHY 数据分区。应用预算 1.5 MiB，Flash 4 MiB。
+[Python 版本锁](../tools/idf-python.lock)、源标签、28 个递归子模块、工具索引及通用和 S3 交叉编译器由 [sdk.py](../tools/sdk.py) 复核。QEMU 启动前另核对模拟器版本，运行后将日志中的源码和配置身份与生成文件比对。软件目标使用最小闭包，禁止网络组件和仿真单元进入产品。C99 是领域源码约束，SDK 组件使用其要求的 C 模式。分区表偏移 0x8000，NVS 0x9000，唯一 factory App 位于 0x10000，容量 2 MiB。没有无线组件，不分配专用 PHY 数据分区。应用预算 1.5 MiB，Flash 4 MiB。
 
 - 日常增量只执行 idf.py build。首次选择目标会重新建立构建配置。不要把带有旧 sdkconfig 的复用目录当作干净环境。
 - 离线构建在已准备完整 SDK、工具和 Python 环境后进行，不在线解析产品组件。缺依赖时先检查 IDF_PATH、IDF_TOOLS_PATH、Python 解释器、Git 标签和子模块状态。恢复后重新执行 sdk.py。不要改用移动分支。

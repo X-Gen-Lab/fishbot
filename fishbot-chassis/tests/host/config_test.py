@@ -1,4 +1,7 @@
 """Reject ambiguous or unverified product inputs and verify boundary arithmetic."""
+if not __debug__:
+    raise RuntimeError("Configuration test requires enabled assertions")
+
 from copy import deepcopy
 from itertools import combinations
 from pathlib import Path

@@ -96,7 +96,8 @@ jobs:
       - name: Prepare ESP32-S3 toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libslirp0 ninja-build
+          sudo apt-get install -y --no-install-recommends \
+            libslirp0 libsdl2-2.0-0 libpixman-1-0 libgcrypt20 ninja-build
           "$RUNNER_TEMP/idf/install.sh" esp32s3
           python "$RUNNER_TEMP/idf/tools/idf_tools.py" install qemu-xtensa
           . "$RUNNER_TEMP/idf/export.sh"

@@ -1,4 +1,7 @@
 """Generated, synthetic CSV rows exercise the acceptance calculator only."""
+if not __debug__:
+    raise RuntimeError("Acceptance test requires enabled assertions")
+
 from bench import check_t07, check_t08
 
 
