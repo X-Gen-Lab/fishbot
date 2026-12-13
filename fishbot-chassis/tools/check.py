@@ -1,4 +1,5 @@
 """Local style, include graph, C/C++ header and domain analyzer checks."""
+from collections import Counter
 import os
 from pathlib import Path
 import re
@@ -6,6 +7,7 @@ import subprocess
 import tempfile
 
 from configure import ROOT, read_inputs, validate
+import naming
 
 GRAPH = {
     "common": set(),
@@ -41,6 +43,7 @@ def graph():
     dirs = {d.name: d for d in base.iterdir() if d.is_dir()}
     dirs["main"] = ROOT / "main"
     require(dirs.keys() == GRAPH.keys(), list(dirs))
+    names = Counter()
     headers = {}
     for owner, folder in dirs.items():
         for path in (folder / "include").glob("fishbot/*.h"):
@@ -64,6 +67,7 @@ def graph():
             require(files and (folder / "CMakeLists.txt").exists(), owner)
             for path in files:
                 body = path.read_text(encoding="utf-8")
+                names.update(naming.check(path, body))
                 pure = owner in ("common", "motion", "control")
                 require(not re.search(r"\b(?:xp_|xplat|nexus|FISHBOT_ROS|TODO|FIXME)",
                                       body, re.I), path)
@@ -86,6 +90,8 @@ def graph():
                     require(not re.search(r"\b(malloc|calloc|realloc|free|printf|"
                                           r"ESP_LOG\w*|vTaskDelayUntil)\s*\(", body),
                             f"unbounded control path: {path}")
+    negatives = naming.negative_cases(ROOT / "fixture.c")
+    print(f"PASS product declarations {dict(names)}, {negatives} rejected naming errors")
     print(f"PASS eight components, {len(headers)} C99 and C++17 headers, GCC analyzer")
 
 
