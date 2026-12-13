@@ -1,0 +1,33 @@
+{
+  "seed": 20261213,
+  "steps": 520,
+  "cases": {
+    "straight": {"cmd": [0.10, 0, 0]},
+    "turn": {"cmd": [0, 0, 0.45]},
+    "curve": {"cmd": [0.08, 0, 0.35]},
+    "strafe": {"cmd": [0, 0.10, 0], "x": true},
+    "combined": {"cmd": [0.07, 0.04, 0.2], "x": true},
+    "ramp": {"cmd": [0.10, 0, 0], "profile": "ramp"},
+    "retarget": {"cmd": [0.08, 0, 0], "profile": "sine", "x": true},
+    "reverse": {"cmd": [0.10, 0, 0], "profile": "reverse"},
+    "stop": {"cmd": [0.10, 0, 0], "profile": "stop"},
+    "saturation": {"cmd": [1, 0, 0], "event": "brake"},
+    "low_speed": {"cmd": [0.012, 0, 0]},
+    "stall": {"event": "stall", "latch": 8},
+    "load": {"event": "load"},
+    "slip": {"event": "slip"},
+    "sensor_loss": {"event": "sensors"},
+    "delay": {"jitter_us": 2300, "latency_ticks": 5},
+    "disconnect": {"event": "disconnect", "stop": 2},
+    "stale": {"event": "stale", "stop": 4},
+    "overrun": {"event": "miss", "latch": 6},
+    "combined_fault": {"event": "multiple", "latch": 10},
+    "partial_write": {"event": "write", "latch": 10},
+    "withdraw": {"event": "cancel", "stop": 1},
+    "encoder": {"event": "encoder", "latch": 7},
+    "duplicate": {"event": "duplicate", "stop": 4},
+    "slow_commit": {"event": "slow", "latch": 6},
+    "estop": {"event": "emergency", "latch": 9},
+    "silence": {"event": "silence", "stop": 3}
+  }
+}

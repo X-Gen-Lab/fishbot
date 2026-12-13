@@ -1,0 +1,767 @@
+/**
+ * \file            control_test.c
+ * \brief           Exercise command age, output gates and feedback limits.
+ * \author          FishBot maintainers
+ * \version         1.0.0
+ * \date            2026-12-13
+ * \copyright       See repository notices for applicable terms.
+ */
+
+#include "fishbot/control.h"
+#include "fishbot/sensing.h"
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef struct {
+    fb_controller_t c;
+    fb_mailbox_t m;
+    fb_feedback_t f;
+    unsigned fail_at, writes, revoke_at, off_count;
+    uint64_t time, cost, first_cost;
+    bool refuse_off, first_off_fail;
+    uint64_t off_cost;
+    unsigned calls, rewind;
+} fb_rig_t;
+
+static const fb_calibration_t s_standard = {
+    .g = {FB_DIFFERENTIAL, .36, .216, .5, {.0001, .0001, .0001, .0001}},
+    /* One-sample test limits isolate the original PI and reversal vectors. */
+    .limits = {1, 10, 100, 100, 20000},
+    .motor_sign = {-1, 1, -1, 1},
+    .encoder_sign = {1, -1, 1, -1},
+    .kp = 1,
+    .ki = 3,
+    .max_duty = .25,
+    .max_feedback_mps = 1.5,
+    .channel_mask = 15,
+    .commissioned = true};
+
+/** \brief           Read the synthetic clock. */
+static uint64_t tick(void* v) {
+    fb_rig_t* r = v;
+    if (r->rewind)
+        return r->time + (++r->calls == r->rewind ? 1 : 500);
+    return r->time;
+}
+
+/** \brief           Cancel at a specific actuator boundary. */
+static bool revoked(void* v) {
+    fb_rig_t* r = v;
+    return r->revoke_at && r->revoke_at == r->writes;
+}
+
+/** \brief           Charge simulated time and verify bounded duty. */
+static bool write_wheel(void* v, unsigned i, double duty) {
+    fb_rig_t* r = v;
+    assert(i == r->writes && isfinite(duty) && fabs(duty) <= r->c.cfg.max_duty);
+    r->time += !i && r->first_cost ? r->first_cost : r->cost;
+    return ++r->writes != r->fail_at;
+}
+
+/** \brief           Record the shutdown request and optional failure. */
+static bool off(void* v) {
+    fb_rig_t* r = v;
+    ++r->off_count;
+    r->time += r->off_cost;
+    bool fail = r->first_off_fail;
+    r->first_off_fail = false;
+    return !r->refuse_off && !fail;
+}
+
+/** \brief           Run one cycle and verify inactive PI state. */
+static void step(fb_rig_t* r) {
+    fb_actuator_t a = {r, tick, revoked, write_wheel, off};
+    r->writes = 0;
+    r->time = r->f.end;
+    fb_control_step(&r->c, &r->f, &r->m, &a);
+    r->m.has_enable = r->m.has_drive = r->m.revoke = false;
+    r->f.release += FB_PERIOD_US;
+    r->f.start += FB_PERIOD_US;
+    r->f.end += FB_PERIOD_US;
+    if (r->c.state != FB_RUN) {
+        for (unsigned i = 0; i < 4; ++i)
+            assert(!r->c.duty[i] && !r->c.integral[i]);
+        assert(!r->c.arm_epoch || r->c.state == FB_ARMED);
+    }
+}
+
+/** \brief           Advance the synthetic control clock. */
+static void wait_steps(fb_rig_t* r, int n) {
+    while (n-- > 0)
+        step(r);
+}
+
+/** \brief           Establish a fresh counter baseline and quiet interval. */
+static void start(fb_rig_t* r, bool commissioned) {
+    *r = (fb_rig_t){
+        .m.session = 42,
+        .f = {
+            .valid = 15, .release = 1000000, .start = 1000100, .end = 1000200}};
+    fb_calibration_t g = s_standard;
+    g.commissioned = commissioned;
+    fb_control_init(&r->c, &g);
+    wait_steps(r, 12);
+    assert(r->c.state == FB_IDLE && r->c.disabled);
+}
+
+/** \brief           Build a request in the active session. */
+static fb_request_t make(fb_rig_t* r, uint64_t key, double vx) {
+    return (fb_request_t){r->m.session,
+                          key,
+                          r->c.last_seq + 1,
+                          r->f.end,
+                          r->f.end + FB_MAX_TTL_US,
+                          {vx, 0, 0},
+                          0};
+}
+
+/** \brief           Enable only after the zero-velocity handshake. */
+static void arm(fb_rig_t* r) {
+    start(r, true);
+    r->m.enable = make(r, r->c.idle_token, 0);
+    r->m.has_enable = true;
+    step(r);
+    assert(r->c.state == FB_ARMED && !r->c.idle_token && r->c.arm_epoch);
+}
+
+/** \brief           Stage one velocity request in the current epoch. */
+static void send(fb_rig_t* r, double vx) {
+    r->m.drive = make(r, r->c.arm_epoch, vx);
+    r->m.has_drive = true;
+}
+
+/** \brief           Check command age, overflow and expiry equality. */
+static void windows(void) {
+    fb_request_t r = {0};
+    for (uint64_t age = 249999; age <= 250001; ++age) {
+        bool ok = fb_command_window(&r, 100, 100 + age, 500, 0, 900);
+        assert(ok == (age == 249999));
+        if (ok)
+            assert(r.deadline == 901);
+    }
+    assert(!fb_command_window(&r, 101, 100, 250, 0, 23));
+    assert(!fb_command_window(&r, 100, 100, 250, 250000, 23));
+    assert(!fb_command_window(&r, 100, 100, 0, 0, 23));
+    assert(!fb_command_window(&r, 100, 100, 250, 0, UINT64_MAX));
+    assert(fb_command_window(&r, 100, 5100, 10, 4000, 23000) &&
+           r.deadline == 24000);
+    assert(fb_command_window(&r, 1, 250000, 250, 0, UINT64_MAX - 1) &&
+           r.deadline == UINT64_MAX);
+    puts("PASS T03 source age, uncertainty, overflow and exact TTL boundary");
+}
+
+/** \brief           A producer may neither stretch a lease nor inherit one. */
+static void authorization(void) {
+    fb_rig_t r;
+    arm(&r);
+    send(&r, .1);
+    r.m.drive.source_age_us = 1;
+    step(&r);
+    assert(r.c.state == FB_STOP && r.c.reason == FB_BAD_COMMAND && !r.writes);
+    arm(&r);
+    send(&r, .1);
+    r.m.drive.source_age_us = 1;
+    --r.m.drive.deadline;
+    step(&r);
+    assert(r.c.state == FB_RUN);
+    r.c.cfg.commissioned = false;
+    step(&r);
+    assert(!r.writes && r.c.state == FB_FAULT && r.c.reason == FB_BAD_CONFIG);
+    assert(!r.c.arm_epoch && r.c.disabled);
+    arm(&r);
+    send(&r, .1);
+    step(&r);
+    assert(r.c.arm_epoch && !r.c.disabled);
+    fb_control_init(&r.c, &s_standard);
+    assert(!r.c.arm_epoch && !r.c.idle_token && r.c.state == FB_BOOT);
+    r.m.has_drive = true;
+    step(&r);
+    assert(!r.writes && r.c.disabled && r.c.state == FB_IDLE);
+    start(&r, true);
+    r.c.generation = UINT64_MAX;
+    r.m.has_enable = true;
+    r.m.enable = make(&r, r.c.idle_token, 0);
+    step(&r);
+    assert(r.c.reason == FB_TIMING && r.c.disabled && !r.c.arm_epoch);
+    assert(r.c.state == FB_FAULT && !r.writes);
+    puts("PASS age plus budget, commissioning, boot reset, exhausted epoch");
+}
+
+/** \brief           Preserve every microsecond at strict boundary values. */
+static void timing_limits(void) {
+    fb_rig_t r;
+    arm(&r);
+    r.f.end = r.f.start + 1000;
+    r.cost = 200;
+    send(&r, .1);
+    step(&r);
+    assert(r.c.state == FB_RUN && r.c.commit_valid && r.c.commit_us == 800);
+    ++r.f.end;
+    r.off_cost = 500;
+    step(&r);
+    assert(r.c.reason == FB_TIMING && !r.writes && r.c.disabled);
+    assert(r.c.commit_valid && r.c.commit_us == 500);
+    for (unsigned d = 9999; d <= 10000; ++d) {
+        arm(&r);
+        r.first_cost = d - 200;
+        send(&r, .1);
+        step(&r);
+        assert(r.c.commit_valid && r.c.commit_us == d - 200);
+        if (d == 9999)
+            assert(r.c.state == FB_RUN && r.writes == 4);
+        else
+            assert(r.c.reason == FB_TIMING && r.writes == 1 && r.c.disabled);
+    }
+    arm(&r);
+    r.c.cycle = UINT32_MAX;
+    send(&r, .1);
+    r.rewind = 3;
+    step(&r);
+    assert(!r.c.commit_valid && r.c.cycle == UINT32_MAX);
+    arm(&r);
+    r.f.count[1] = UINT32_C(0x80000000);
+    step(&r);
+    assert(r.c.state == FB_FAULT && r.c.reason == FB_BAD_SAMPLE &&
+           r.c.failed_wheel == 2 && !r.writes);
+    puts("PASS sample span, commit time, counter saturation, half modulus");
+}
+
+/** \brief           Isolate quantization, anti-windup and commit rollback. */
+static void proposal(void) {
+    fb_rig_t r;
+    arm(&r);
+    assert(fb_control_retune(&r.c, 1, 0));
+    /* 1/499 rounds down in binary64. Its successor is the first value
+     * whose multiplication by 499 survives the driver's integer cast. */
+    double below = 1. / FB_DUTY_TICKS;
+    double above = nextafter(below, 1.);
+    assert((unsigned)(below * FB_DUTY_TICKS) == 0);
+    assert((unsigned)(above * FB_DUTY_TICKS) == 1);
+    for (unsigned i = 0; i < 50; ++i) {
+        send(&r, below);
+        step(&r);
+        assert(!r.c.stall_us[0] && !r.c.stall_distance[0]);
+        assert(r.c.state == FB_RUN);
+    }
+    send(&r, above);
+    step(&r);
+    step(&r);
+    assert(r.c.stall_us[0] == FB_PERIOD_US && r.c.stall_distance[0] > 0);
+    arm(&r);
+    send(&r, .1);
+    r.f.start += 5000;
+    r.f.end += 5000;
+    step(&r);
+    assert(fabs(r.c.integral[3] - .0045) < 1e-12);
+    r.f.start -= 5000;
+    r.f.end -= 5000;
+    step(&r);
+    assert(fabs(r.c.integral[3] - .006) < 1e-12);
+    r.fail_at = 4;
+    step(&r);
+    assert(r.c.reason == FB_WRITE_FAILED && r.c.fault_write_mask == 7);
+    for (unsigned i = 0; i < 4; ++i)
+        assert(!r.c.target[i] && !r.c.integral[i] && !r.c.duty[i]);
+    assert(!r.c.planner.head && !r.c.planner.ramp[3]);
+    puts("PASS PWM quantum, actual sample dt, rollback of fourth-write fault");
+}
+
+/** \brief           Check that a wrapped clock cannot retain permission. */
+static void wrap(void) {
+    fb_rig_t r;
+    start(&r, true);
+    r.f.release = UINT64_MAX - 4999;
+    r.f.start = r.f.release + 100;
+    r.f.end = r.f.start + 100;
+    r.c.prev_release = r.f.release - FB_PERIOD_US;
+    r.c.previous = r.f.end - FB_PERIOD_US;
+    step(&r);
+    assert(r.c.state == FB_IDLE);
+    step(&r);
+    assert(r.c.state == FB_FAULT && r.c.reason == FB_TIMING && r.c.disabled);
+    puts("PASS monotonic clock wrap latches a timing fault");
+}
+
+/** \brief           Reject invalid authorization and old commands. */
+static void permission(void) {
+    fb_rig_t r;
+    start(&r, false);
+    assert(!r.c.idle_token);
+    r.m.enable = make(&r, 1, 0);
+    r.m.has_enable = true;
+    step(&r);
+    assert(r.c.state == FB_IDLE);
+    start(&r, true);
+    r.m.enable = make(&r, r.c.idle_token, .1);
+    r.m.has_enable = true;
+    step(&r);
+    assert(r.c.state == FB_IDLE);
+    arm(&r);
+    wait_steps(&r, 25);
+    assert(r.c.state == FB_STOP && r.c.reason == FB_EXPIRED);
+    arm(&r);
+    send(&r, .1);
+    step(&r);
+    assert(r.c.state == FB_RUN && r.c.duty[0] < 0 && r.c.duty[1] > 0);
+    wait_steps(&r, 24);
+    assert(r.c.state == FB_RUN);
+    send(&r, .1);
+    step(&r);
+    assert(r.c.state == FB_STOP && r.c.reason == FB_EXPIRED);
+    arm(&r);
+    send(&r, .1);
+    step(&r);
+    r.m.has_drive = true;
+    step(&r);
+    assert(r.c.reason == FB_BAD_COMMAND && r.c.state == FB_STOP);
+    arm(&r);
+    send(&r, NAN);
+    step(&r);
+    assert(r.c.reason == FB_BAD_COMMAND && r.c.state == FB_STOP);
+    arm(&r);
+    send(&r, .1);
+    r.m.revoke = true;
+    step(&r);
+    assert(r.c.reason == FB_REVOKED && !r.writes);
+    arm(&r);
+    send(&r, .1);
+    r.m.drive.session++;
+    step(&r);
+    assert(r.c.state == FB_STOP);
+    arm(&r);
+    send(&r, .1);
+    r.m.drive.token++;
+    step(&r);
+    assert(r.c.state == FB_STOP);
+    arm(&r);
+    send(&r, .1);
+    r.m.drive.received++;
+    step(&r);
+    assert(r.c.state == FB_STOP);
+    arm(&r);
+    send(&r, .5);
+    step(&r);
+    assert(r.c.integral[0] == 0 && r.c.duty[1] == .25);
+    assert(!fb_control_retune(&r.c, NAN, 2));
+    assert(!fb_control_retune(&r.c, 95, 2));
+    assert(fb_control_retune(&r.c, .4, 0));
+    step(&r);
+    assert(r.c.duty[1] == .25);
+    send(&r, -.1);
+    step(&r);
+    assert(!r.c.duty[1]);
+    for (int j = 0; j < 5; ++j) {
+        r.f.count[1] -= 5;
+        step(&r);
+        assert(!r.c.duty[1] && !r.c.integral[1]);
+    }
+    wait_steps(&r, 4);
+    assert(!r.c.duty[1]);
+    step(&r);
+    assert(r.c.duty[1] < 0);
+    arm(&r);
+    send(&r, .04);
+    wait_steps(&r, 20);
+    send(&r, .04);
+    wait_steps(&r, 10);
+    assert(r.c.reason == FB_STALLED && r.c.disabled);
+    arm(&r);
+    send(&r, .1);
+    r.m.drive.received -= 15000;
+    r.m.drive.deadline -= 15000;
+    step(&r);
+    assert(r.c.reason == FB_BAD_COMMAND && !r.writes);
+    arm(&r);
+    send(&r, .1);
+    r.m.drive.source_age_us = 15000;
+    step(&r);
+    assert(r.c.reason == FB_BAD_COMMAND && !r.writes);
+    puts("PASS T03/T07 permission, explicit zero, ttl, duplicate, NaN, "
+         "priority, PI and reversal");
+}
+
+/** \brief           Exercise sample, timing and actuator faults. */
+static void failures(void) {
+    fb_rig_t r;
+    for (unsigned i = 1; i <= 4; ++i) {
+        arm(&r);
+        r.fail_at = i;
+        send(&r, .1);
+        step(&r);
+        assert(r.c.state == FB_FAULT && r.c.reason == FB_WRITE_FAILED &&
+               r.c.failed_wheel == i);
+        assert(r.c.disabled && r.writes == i &&
+               r.c.write_mask == (1u << (i - 1)) - 1u);
+        r.m.emergency = true;
+        step(&r);
+        assert(r.c.reason == FB_WRITE_FAILED && !r.writes);
+        arm(&r);
+        r.revoke_at = i;
+        send(&r, .1);
+        step(&r);
+        assert(r.c.disabled && r.writes == i && r.c.state == FB_STOP);
+    }
+    arm(&r);
+    r.cost = 3000;
+    send(&r, .1);
+    step(&r);
+    assert(r.c.reason == FB_TIMING && r.c.disabled);
+    arm(&r);
+    r.cost = 200;
+    send(&r, .1);
+    r.m.drive.deadline = r.f.end + 600;
+    step(&r);
+    assert(r.c.state == FB_STOP && r.c.reason == FB_EXPIRED && r.writes == 3);
+    arm(&r);
+    r.refuse_off = true;
+    r.m.revoke = true;
+    step(&r);
+    assert(r.c.state == FB_FAULT && r.c.reason == FB_OFF_FAILED &&
+           !r.c.disabled);
+    arm(&r);
+    for (unsigned mask = 0; mask < 15; ++mask) {
+        arm(&r);
+        r.f.valid = mask;
+        step(&r);
+        assert(r.c.reason == FB_BAD_SAMPLE && !r.c.odom_valid && r.c.disabled);
+        unsigned failed = mask == 14   ? 1
+                          : mask == 13 ? 2
+                          : mask == 11 ? 3
+                          : mask == 7  ? 4
+                                       : 0;
+        assert(r.c.failed_wheel == failed);
+        r.f.valid = 15;
+        step(&r);
+        assert(r.c.failed_wheel == failed && r.c.reason == FB_BAD_SAMPLE);
+    }
+    arm(&r);
+    r.f.valid = 7;
+    step(&r);
+    assert(r.c.reason == FB_BAD_SAMPLE && !r.c.odom_valid);
+    arm(&r);
+    r.f.count[1] += 10000;
+    step(&r);
+    assert(r.c.reason == FB_BAD_SAMPLE && r.c.pose.x == 0);
+    assert(r.c.failed_wheel == 2);
+    arm(&r);
+    r.f.count[1] += 10000;
+    r.f.count[3] += 10000;
+    step(&r);
+    assert(!r.c.failed_wheel && r.c.reason == FB_BAD_SAMPLE);
+    arm(&r);
+    r.f.missed = true;
+    send(&r, .1);
+    step(&r);
+    assert(r.c.reason == FB_TIMING && !r.writes && r.c.disabled);
+    arm(&r);
+    r.f.start = r.f.release - 1;
+    step(&r);
+    assert(r.c.reason == FB_TIMING);
+    arm(&r);
+    r.f.end += 15000;
+    step(&r);
+    assert(r.c.reason == FB_TIMING);
+    arm(&r);
+    r.m.emergency = true;
+    send(&r, .1);
+    step(&r);
+    assert(!r.writes && r.c.reason == FB_ESTOP);
+    arm(&r);
+    send(&r, .1);
+    wait_steps(&r, 20);
+    send(&r, .1);
+    wait_steps(&r, 10);
+    assert(r.c.reason == FB_STALLED && r.c.failed_wheel == 1);
+    arm(&r);
+    r.m.revoke = true;
+    step(&r);
+    for (int i = 0; i < 100; ++i) {
+        r.f.count[0]++;
+        step(&r);
+    }
+    assert(r.c.reason == FB_STOP_TIMEOUT);
+    arm(&r);
+    r.f.count[0]--;
+    r.f.count[1]++;
+    step(&r);
+    assert(fabs(r.c.measured[0] + .01) < 1e-9 &&
+           fabs(r.c.measured[1] + .01) < 1e-9);
+    r.f.count[0]++;
+    r.f.count[1]--;
+    step(&r);
+    assert(fabs(r.c.measured[0] - .01) < 1e-9);
+    puts("PASS T04/T05 four commit failures, cancellation, stop, fault latch, "
+         "rollover, missing sample");
+}
+
+/** \brief           Exercise within-cycle clock, request and stop invariants.
+ */
+static void monotonic(void) {
+    fb_rig_t r;
+    for (unsigned i = 2; i <= 6; ++i) {
+        arm(&r);
+        r.rewind = i;
+        send(&r, .1);
+        step(&r);
+        assert(r.c.reason == FB_TIMING && r.c.disabled &&
+               r.writes == (i > 4 ? 4 : i - 1));
+    }
+    arm(&r);
+    for (unsigned i = 0; i < 125; ++i) {
+        r.m.revoke = true;
+        step(&r);
+        assert(r.c.state == FB_STOP && r.c.disabled);
+    }
+    step(&r);
+    assert(r.c.state == FB_IDLE && r.c.idle_token);
+    arm(&r);
+    for (unsigned i = 0; i < 600 && r.c.state != FB_FAULT; ++i) {
+        send(&r, i % 25 == 24 ? -.1 : .1);
+        step(&r);
+    }
+    assert(r.c.state == FB_FAULT && r.c.reason == FB_STALLED);
+    arm(&r);
+    for (unsigned i = 0; i < 15; ++i) {
+        send(&r, .1);
+        step(&r);
+    }
+    send(&r, .1);
+    r.m.drive.received -= 100000;
+    r.m.drive.deadline -= 100000;
+    step(&r);
+    assert(r.c.state == FB_STOP && r.c.reason == FB_BAD_COMMAND);
+    arm(&r);
+    assert(fb_control_retune(&r.c, 1, 0));
+    send(&r, .1);
+    step(&r);
+    assert(fb_control_retune(&r.c, 2, 0));
+    for (int j = 0; j < 3; ++j) {
+        for (int i = 0; i < 4; ++i)
+            r.f.count[i] += 5 * s_standard.encoder_sign[i];
+        step(&r);
+        assert(fabs(r.c.duty[1]) < 1e-12);
+        assert(fb_control_retune(&r.c, j < 1 ? 2 : 3, 0));
+    }
+    puts("PASS commit clock, held revoke, interrupted stall and receipt order");
+}
+
+/** \brief           Run sustained feedback and disconnection scenarios. */
+static void endurance(void) {
+    fb_rig_t r;
+    arm(&r);
+    for (int i = 0; i < 180000; ++i) {
+        if (i % 5 == 0)
+            send(&r, .1);
+        for (int j = 0; j < 4; ++j)
+            r.f.count[j] += 10 * s_standard.encoder_sign[j];
+        step(&r);
+        assert(r.c.state == FB_RUN && r.writes == 4);
+    }
+    assert(fabs(r.c.pose.x - 180.) < 1e-6);
+    puts("PASS T06 synthetic 180000 cycles, 720000 writes, 180 m feedback "
+         "(virtual time)");
+    for (int i = 0; i < 100; ++i) {
+        fb_request_t old = r.m.drive;
+        ++r.m.session;
+        r.m.has_drive = true;
+        step(&r);
+        assert(r.c.state == FB_STOP && !r.writes);
+        wait_steps(&r, 12);
+        r.m.enable = make(&r, r.c.idle_token, 0);
+        r.m.has_enable = true;
+        step(&r);
+        assert(r.c.state == FB_ARMED);
+        r.m.drive = old;
+        r.m.has_drive = true;
+        step(&r);
+        assert(r.c.state == FB_STOP && !r.writes);
+        wait_steps(&r, 12);
+        r.m.enable.seq++;
+        r.m.enable.received = r.f.end;
+        r.m.enable.deadline = r.f.end + FB_MAX_TTL_US;
+        r.m.has_enable = true;
+        step(&r);
+        assert(r.c.state == FB_IDLE && !r.writes);
+        r.m.enable = make(&r, r.c.idle_token, 0);
+        r.m.enable.seq = 3;
+        r.m.has_enable = true;
+        step(&r);
+        send(&r, .1);
+        step(&r);
+        assert(r.c.state == FB_RUN);
+    }
+    puts("PASS T09 100 synthetic disconnects, delayed enable and replay "
+         "rejected");
+}
+
+/** \brief           Verify both IMU layouts and range quality. */
+static void sensors(void) {
+    fb_readings_t out = {0};
+    uint8_t mpu[14] = {0x40, 0, 0xc0, 0, 0, 0, 0, 0, 0, 131};
+    uint8_t st[12] = {0xff, 0xff, 0, 0, 0, 0, 0, 0x40};
+    assert(fb_six_axis(FB_MPU6050, mpu, 14, &out) &&
+           fabs(out.accel[1] + 9.80665) < .001);
+    assert(fabs(out.gyro[0] - .0174533) < .00001);
+    assert(fb_six_axis(FB_LSM6DS3TR_C, st, 12, &out) && out.accel[0] > 9.79 &&
+           out.gyro[0] < 0);
+    assert(!fb_six_axis(FB_UNKNOWN_IMU, st, 12, &out) &&
+           !fb_six_axis(FB_MPU6050, st, 12, &out));
+    assert(fb_echo_range(0, &out.range_m) == FB_NO_ECHO && isnan(out.range_m));
+    assert(fb_echo_range(25000, &out.range_m) == FB_OUT_OF_RANGE);
+    assert(fb_echo_range(5831, &out.range_m) == FB_SAMPLE_OK &&
+           fabs(out.range_m - 1) < .001);
+    assert(fb_sample_status(FB_SAMPLE_OK, 100, 50099, 50000) == FB_SAMPLE_OK);
+    assert(fb_sample_status(FB_SAMPLE_OK, 100, 50100, 50000) == FB_STALE);
+    puts("PASS M4 sensor scale, endianness, invalid identity, missing echo and "
+         "age");
+}
+
+/** \brief           Preserve shutdown history even after a successful retry. */
+static void shutdown_history(void) {
+    fb_rig_t r;
+    arm(&r);
+    r.fail_at = r.revoke_at = 3;
+    r.first_off_fail = true;
+    r.off_cost = 10000;
+    send(&r, .1);
+    step(&r);
+    assert(r.c.reason == FB_WRITE_FAILED && r.c.failed_wheel == 3);
+    assert(r.c.disabled && r.c.off_failed && r.c.off_failures == 1);
+    assert(r.c.fault_write_mask == 3 && !r.c.arm_epoch);
+    assert(r.c.timing_failed && r.c.timing_faults == 1 && !r.c.odom_valid);
+    r.off_cost = 0;
+    r.refuse_off = true;
+    wait_steps(&r, 2);
+    assert(r.c.off_failed && !r.c.disabled && r.c.off_failures == 3);
+    r.refuse_off = false;
+    step(&r);
+    assert(!r.c.off_failed && r.c.disabled && r.c.off_failures == 3);
+    assert(!r.c.write_mask && r.c.fault_write_mask == 3 && r.c.faults == 1);
+    r.c.off_failures = UINT32_MAX;
+    r.refuse_off = true;
+    step(&r);
+    assert(r.c.off_failures == UINT32_MAX && r.c.reason == FB_WRITE_FAILED);
+    arm(&r);
+    r.f.missed = r.refuse_off = true;
+    step(&r);
+    assert(r.c.reason == FB_TIMING && r.c.off_failures == 1 && !r.c.disabled);
+    puts("PASS first cause, secondary off, late retry and saturated history");
+}
+
+/** \brief           Count only samples after zero, including 5/15 ms gaps. */
+static void quiet_feedback(void) {
+    for (int sign = -1; sign <= 1; sign += 2) {
+        fb_rig_t r;
+        arm(&r);
+        send(&r, sign * .1);
+        step(&r);
+        r.cost = 2300;
+        send(&r, -sign * .1);
+        step(&r);
+        uint64_t zero = r.time;
+        r.cost = 1;
+        for (int j = 0; j < 5; ++j) {
+            if (j == 1) {
+                r.f.start += 5000;
+                r.f.end += 5000;
+            }
+            if (j == 2) {
+                r.f.start -= 5000;
+                r.f.end -= 5000;
+            }
+            step(&r);
+            assert(!r.c.duty[3]);
+        }
+        step(&r);
+        assert(r.time - zero >= 50000 && r.c.quiet_us[3] == 50000);
+        assert(r.c.state == FB_RUN && r.c.duty[3] * sign < 0);
+        send(&r, sign * .1);
+        step(&r);
+        send(&r, -sign * .1);
+        step(&r);
+        assert(r.c.duty[3] * sign < 0);
+        send(&r, sign * .1);
+        step(&r);
+        r.f.valid = 7;
+        step(&r);
+        assert(r.c.reason == FB_BAD_SAMPLE && !r.c.arm_epoch);
+    }
+    puts("PASS reversal after full quiet interval, jitter and feedback loss");
+}
+
+/** \brief           Include late legal samples and the shutdown callback. */
+static void stall_budget(void) {
+    for (unsigned jitter = 0; jitter <= 5000; jitter += 1000) {
+        fb_rig_t r;
+        arm(&r);
+        r.cost = 1;
+        r.off_cost = 3500;
+        uint64_t first = r.f.end + r.cost;
+        for (unsigned i = 0; i <= 30 && r.c.state != FB_FAULT; ++i) {
+            if (i == 29) {
+                r.f.start += jitter;
+                r.f.end += jitter;
+            }
+            send(&r, .05);
+            step(&r);
+        }
+        assert(r.c.state == FB_FAULT && r.c.reason == FB_STALLED);
+        assert(r.c.disabled && !r.c.arm_epoch && !r.c.write_mask);
+        assert(!r.c.timing_faults && r.time - first <= 300000);
+    }
+    fb_rig_t r;
+    arm(&r);
+    uint64_t held = 0;
+    for (int pulse = 0; pulse < 40; ++pulse) {
+        r.cost = 1;
+        send(&r, .05);
+        step(&r);
+        if (r.c.state != FB_RUN)
+            break;
+        uint64_t committed = r.time;
+        r.cost = 2449;
+        send(&r, 0);
+        step(&r);
+        held += r.time - committed;
+        assert(r.c.state == FB_RUN && !r.c.duty[3]);
+        assert(r.c.stall_us[3] == held && held <= 300000);
+    }
+    assert(r.c.disabled && r.c.reason == FB_STALLED && !r.c.timing_faults);
+    arm(&r);
+    r.first_cost = 9750;
+    r.cost = 1;
+    held = 0;
+    for (int pulse = 0; pulse < 40; ++pulse) {
+        send(&r, .05);
+        step(&r);
+        if (r.c.state != FB_RUN)
+            break;
+        send(&r, 0);
+        step(&r);
+        held += FB_PERIOD_US;
+        assert(r.c.stall_us[0] == held && held <= 300000);
+        assert(r.c.stall_distance[0] >= r.c.cfg.g.meters_per_count[0]);
+    }
+    assert(r.c.disabled && r.c.reason == FB_STALLED && !r.c.timing_faults);
+    puts("PASS observable stall budget with jitter and delayed zero writes");
+}
+
+/** \brief           Exercise command age, output gates and feedback limits. */
+int main(void) {
+    authorization();
+    timing_limits();
+    proposal();
+    stall_budget();
+    shutdown_history();
+    quiet_feedback();
+    wrap();
+    windows();
+    permission();
+    failures();
+    monotonic();
+    endurance();
+    sensors();
+    return 0;
+}

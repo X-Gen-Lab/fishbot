@@ -1,0 +1,7 @@
+foreach(source IN ITEMS test_motion.c planner.c qa.c consumer.cpp)
+    get_filename_component(name "${source}" NAME_WE)
+    add_executable(motion_${name} "${source}")
+    target_link_libraries(motion_${name} PRIVATE motion)
+    add_test(NAME motion.${name} COMMAND motion_${name})
+    set_tests_properties(motion.${name} PROPERTIES LABELS host)
+endforeach()

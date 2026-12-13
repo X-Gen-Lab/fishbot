@@ -1,0 +1,12 @@
+{
+  "sonar_offset_m": 0.14,
+  "gyro_bias_radps": 0.012,
+  "tau_s": [
+    0.075,
+    0.085,
+    0.09,
+    0.08
+  ],
+  "gain_mps": 1.8,
+  "deadband": 0.004
+}
