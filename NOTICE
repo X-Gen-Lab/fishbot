@@ -1,0 +1,8 @@
+FishBot Chassis V1.0
+Adapted from X-Gen-Lab/xplat-fishbot at b6416b1a1cb537f61f55559f75ddf5575ded9590.
+Original product materials carry no public redistribution grant (NOASSERTION).
+The supplied board photo remains subject to its original rights.
+Nexus style files use the MIT terms in fishbot-chassis/notices/NEXUS-STYLE-LICENSE.
+ESP-IDF is an external SDK. See fishbot-chassis/notices for Apache-2.0,
+FreeRTOS MIT, GPL-3 and GCC runtime exception texts. Individual dependencies
+retain their own terms. This repository does not redistribute the SDK.
