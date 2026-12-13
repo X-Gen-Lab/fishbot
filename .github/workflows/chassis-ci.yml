@@ -1,0 +1,148 @@
+name: Chassis CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+    working-directory: fishbot-chassis
+
+jobs:
+  static:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12.12"
+      - run: python -m pip install -r requirements.txt
+      - name: Format, configuration and architecture
+        run: python tools/check.py
+
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cc: gcc
+            cxx: g++
+          - cc: clang
+            cxx: clang++
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12.12"
+      - run: python -m pip install -r requirements.txt
+      - name: Build production sources with ASan and UBSan
+        run: |
+          cmake -S tests/host -B build-host -G Ninja -DFB_SANITIZE=ON
+          cmake --build build-host
+      - name: Host, SDK fault injection and SIL
+        run: |
+          ctest --test-dir build-host --no-tests=error --output-on-failure \
+            --output-junit "$PWD/build-host/results.xml"
+          python - <<'PY'
+          from xml.etree import ElementTree
+          report = ElementTree.parse("build-host/results.xml").getroot()
+          cases = report.findall("testcase")
+          if not cases or any(t.get("status") != "run" or t.find("skipped") is not None for t in cases):
+              raise SystemExit("empty or skipped tests")
+          print(len(cases), "tests completed")
+          PY
+
+      - name: Save host evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: host-${{ matrix.cc }}-${{ github.sha }}
+          path: fishbot-chassis/build-host/results.xml
+          if-no-files-found: error
+          retention-days: 7
+
+  target:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12.12"
+      - name: Retrieve ESP-IDF and its pinned submodules
+        run: |
+          set -x
+          git clone --depth=1 --branch v6.1.1 \
+            https://github.com/espressif/esp-idf.git "$RUNNER_TEMP/idf"
+          cd "$RUNNER_TEMP/idf"
+          test "$(git rev-parse HEAD)" = 051e4c4eb20346e043cdd47bc388fde75ff8af63
+          git submodule update --init --recursive --depth 1 --jobs 4
+      - name: Prepare ESP32-S3 toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libslirp0 ninja-build
+          "$RUNNER_TEMP/idf/install.sh" esp32s3
+          python "$RUNNER_TEMP/idf/tools/idf_tools.py" install qemu-xtensa
+          . "$RUNNER_TEMP/idf/export.sh"
+          python -m pip install -r tools/idf-python.lock
+          python tools/sdk.py
+      - name: Cold firmware build, negative tests and artifact validation
+        run: |
+          . "$RUNNER_TEMP/idf/export.sh"
+          idf.py set-target esp32s3
+          idf.py build
+          idf.py size
+          python tests/target/negative.py --build build
+          python tools/qualify.py --build build --out "$RUNNER_TEMP/verified"
+          python tools/qemu.py --build build --log /tmp/fishbot-qemu.log
+          cd "$RUNNER_TEMP/verified"
+          sha256sum --check SHA256SUMS
+          sha256sum fishbot_chassis.bin fishbot_chassis.elf >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save evidence without firmware
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: esp32s3-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/verified/build-manifest.json
+            ${{ runner.temp }}/verified/SHA256SUMS
+            ${{ runner.temp }}/verified/memory.json
+            /tmp/fishbot-qemu.log
+          if-no-files-found: error
+          retention-days: 7
+
+  gate:
+    name: Required Gate
+    if: ${{ always() }}
+    needs: [static, host, target]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every job on this commit
+        working-directory: .
+        env:
+          STATIC: ${{ needs.static.result }}
+          HOST: ${{ needs.host.result }}
+          TARGET: ${{ needs.target.result }}
+        run: |
+          echo "$GITHUB_SHA static=$STATIC host=$HOST target=$TARGET"
+          test "$STATIC" = success
+          test "$HOST" = success
+          test "$TARGET" = success
