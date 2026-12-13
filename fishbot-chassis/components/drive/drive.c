@@ -54,7 +54,14 @@ static fb_drive_faults_t s_faults;
 static bool s_live, s_interlocked;
 
 fb_drive_faults_t fb_drive_faults(void) {
-    return s_faults;
+    fb_board_off_history_t gpio = fb_board_off_history();
+    fb_drive_faults_t result = s_faults;
+    result.off_failed_mask |= gpio.failed_mask;
+    if (gpio.failures > UINT32_MAX - result.off_failures)
+        result.off_failures = UINT32_MAX;
+    else
+        result.off_failures += gpio.failures;
+    return result;
 }
 
 /** \brief Attempt both inputs, even with a partially acquired connector. */
@@ -78,6 +85,16 @@ static bool low(unsigned i) {
 static void record_off_failure(void) {
     if (s_faults.off_failures != UINT32_MAX)
         ++s_faults.off_failures;
+}
+
+/** \brief A single leg held low is itself a shutdown attempt. */
+static bool hold_low(unsigned i, unsigned leg) {
+    if (mcpwm_generator_set_force_level(s_motors[i].gen[leg], 0, true) ==
+        ESP_OK)
+        return true;
+    s_faults.off_failed_mask |= 1u << i;
+    record_off_failure();
+    return false;
 }
 
 /** \brief Used during startup, teardown and control. No short circuit. */
@@ -113,8 +130,7 @@ static bool apply(unsigned i, double duty) {
     int last = s_faults.applied_ticks[i];
     if (last && (last < 0) != dir)
         return false;
-    if (mcpwm_generator_set_force_level(motor->gen[1 - dir], 0, true) !=
-            ESP_OK ||
+    if (!hold_low(i, 1 - dir) ||
         mcpwm_comparator_set_compare_value(motor->compare, ticks) != ESP_OK ||
         mcpwm_generator_set_force_level(motor->gen[dir], -1, true) != ESP_OK)
         return false;
@@ -186,11 +202,8 @@ static bool open_pwm(unsigned i) {
     for (unsigned j = 0; j < 2; ++j) {
         mcpwm_generator_config_t cfg = {.gen_gpio_num = s_pins[i][j]};
         FB_CHECK(mcpwm_new_generator(motor->op, &cfg, &motor->gen[j]));
-        if (mcpwm_generator_set_force_level(motor->gen[j], 0, true) != ESP_OK) {
-            s_faults.off_failed_mask |= 1u << i;
-            record_off_failure();
+        if (!hold_low(i, j))
             return false;
-        }
         FB_CHECK(mcpwm_generator_set_action_on_timer_event(
             motor->gen[j],
             MCPWM_GEN_TIMER_EVENT_ACTION(MCPWM_TIMER_DIRECTION_UP,
@@ -259,7 +272,11 @@ static bool close_motor(unsigned i) {
         /* Generator deletion disables the pad. Restore the low GPIO latch
          * immediately, including on a retry after a direction failure. */
         if (motor->restore_gpio[j]) {
-            FB_CHECK(gpio_set_direction(s_pins[i][j], GPIO_MODE_OUTPUT));
+            if (gpio_set_direction(s_pins[i][j], GPIO_MODE_OUTPUT) != ESP_OK) {
+                s_faults.off_failed_mask |= 1u << i;
+                record_off_failure();
+                return false;
+            }
             motor->restore_gpio[j] = false;
         }
     }

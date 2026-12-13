@@ -11,6 +11,8 @@ extern "C" {
 #endif
 
 /** \brief Boot-lifetime evidence. Bit zero denotes M1.
+ *  off_failures counts failed GPIO and PWM shutdown attempts, including
+ *  an opposite-leg force-low. One full shutdown counts at most once.
  *  applied_ticks is the last signed compare request acknowledged by the SDK,
  *  zero on successful force-low. Failed shutdown leaves the old value and
  *  latches a bit. None of these fields proves the physical bridge state.

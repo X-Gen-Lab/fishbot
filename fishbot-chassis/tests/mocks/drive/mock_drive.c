@@ -24,6 +24,35 @@ static void inject(unsigned at, unsigned second) {
     fb_mock.force_calls = fb_mock.low_mask = 0;
 }
 
+/** \brief Start with empty history. Later fault sweeps set every bit. */
+static void first_failures(void) {
+    inject(1, 0);
+    assert(!fb_board_open() && fb_board_close());
+    fb_drive_faults_t f = fb_drive_faults();
+    assert(f.off_failures == 1 && f.off_failed_mask == 1);
+    assert(!f.write_failed_mask && !f.cleanup_failed);
+
+    inject(0, 0);
+    assert(fb_board_open());
+    for (unsigned i = 0; i < 2; ++i) {
+        assert(fb_drive_open());
+        inject(1, 0);
+        assert(!fb_drive_write(NULL, i, i ? -.1 : .1));
+        assert(fb_mock.calls == 9 && fb_mock.force_calls == 9);
+        assert(fb_mock.low_mask == 255 && !fb_mock.enabled_outputs);
+        assert(fb_drive_off(NULL) && fb_drive_close());
+        f = fb_drive_faults();
+        assert(f.off_failures == i + 2 && f.off_failed_mask == (i ? 3u : 1u));
+        assert(f.write_failed_mask == f.off_failed_mask && !f.cleanup_failed);
+    }
+    /* Two GPIO direction failures in one attempt. One count, both bits. */
+    inject(10, 14);
+    assert(!fb_board_close() && fb_board_close());
+    f = fb_drive_faults();
+    assert(f.off_failures == 4 && f.off_failed_mask == 15);
+    inject(0, 0);
+}
+
 static void bus_and_led(void) {
     uint8_t tx[17] = {0x40}, rx[12], reg = 0x22;
     assert(fb_board_i2c_ready() && fb_board_probe(0x3c, 5));
@@ -196,9 +225,11 @@ static void partial_write(void) {
             assert(fb_drive_open());
             for (unsigned j = 0; j < i; ++j)
                 assert(fb_drive_write(NULL, j, .3));
+            uint32_t failures = fb_drive_faults().off_failures;
             inject(n, 0);
             assert(!fb_drive_write(NULL, i, -.1));
             assert(fb_mock.calls == n + 8 && fb_mock.low_mask == 255);
+            assert(fb_drive_faults().off_failures == failures + (n == 1));
             assert(!fb_mock.enabled_outputs && !fb_drive_write(NULL, i, .1));
             assert(fb_drive_faults().write_failed_mask & (1u << i));
             assert(fb_drive_close());
@@ -229,6 +260,7 @@ static void partial_write(void) {
 
 int main(void) {
     assert(!fb_drive_open() && !fb_drive_off(NULL));
+    first_failures();
     board_failures();
     inject(0, 0);
     assert(fb_board_open());

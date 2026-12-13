@@ -22,6 +22,17 @@ bool fb_board_open(void);
  */
 bool fb_board_close(void);
 
+/** \brief GPIO shutdown evidence since boot. Bit zero denotes M1. */
+typedef struct {
+    uint32_t failures;
+    unsigned failed_mask;
+} fb_board_off_history_t;
+
+/** \brief Copy before handoff or from Drive. Immutable during control.
+ *  \return Failed bridge-low attempts, saturated. Closing never clears them.
+ */
+fb_board_off_history_t fb_board_off_history(void);
+
 /** \brief Check the installed bus. This says nothing about device presence. */
 bool fb_board_i2c_ready(void);
 

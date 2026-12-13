@@ -24,6 +24,7 @@ enum { FB_DEVICE_COUNT = sizeof s_addresses / sizeof s_addresses[0] };
 static i2c_master_bus_handle_t s_bus;
 static i2c_master_dev_handle_t s_devices[FB_DEVICE_COUNT];
 static bool s_open, s_drive, s_led, s_closing;
+static fb_board_off_history_t s_off;
 
 /** \brief Check both GPIO capability and exclusive ownership before use. */
 static bool reserve(uint64_t* pins, int pin, bool output) {
@@ -59,12 +60,19 @@ static bool low(int pin) {
 }
 
 static bool bridges_low(void) {
-    bool ok = true;
+    unsigned failed = 0;
     for (unsigned i = 0; i < FB_WHEEL_COUNT; ++i)
         for (unsigned j = 0; j < 2; ++j)
             if (!low(s_motor[i][j]))
-                ok = false;
-    return ok;
+                failed |= 1u << i;
+    s_off.failed_mask |= failed;
+    if (failed && s_off.failures != UINT32_MAX)
+        ++s_off.failures;
+    return failed == 0;
+}
+
+fb_board_off_history_t fb_board_off_history(void) {
+    return s_off;
 }
 
 /** \brief Remove each device before its parent. Never lose a failed handle. */

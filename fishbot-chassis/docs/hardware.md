@@ -46,6 +46,23 @@ GPIO19、20 已分配给 M3 编码器。[Board](../components/board/board.c)
 [SDK 的 S3 启动逻辑](https://github.com/espressif/esp-idf/blob/051e4c4eb20346e043cdd47bc388fde75ff8af63/components/esp_system/port/soc/esp32s3/clk.c#L292-L300)
 在对应配置下关闭 USB Serial/JTAG 焊盘和总线时钟，不能据此推断复位阶段波形。
 
+### ADC 阻塞与看门狗边界
+
+[电压采样](../components/sensing/battery.c)在 ADC 单元上电后读取
+`SENS_SARDATE_REG` 的 `SENS_SAR_DATE` 字段。全零或全一时停用该测量。
+这只能筛除寄存器缺失等明显异常，不能证明下一次转换会完成。
+
+CPU0 的 Service 调用 [v6.1.1 的 adc_oneshot_read](https://github.com/espressif/esp-idf/blob/051e4c4eb20346e043cdd47bc388fde75ff8af63/components/esp_adc/adc_oneshot.c#L228-L261)
+时，获取 ADC 锁失败可以返回 `ESP_ERR_TIMEOUT`。获得锁后，第 231 行进入
+RTC 临界区，第 252 行调用转换函数。[HAL 第 150 行](https://github.com/espressif/esp-idf/blob/051e4c4eb20346e043cdd47bc388fde75ff8af63/components/esp_hal_ana_conv/adc_oneshot_hal.c#L146-L154)
+轮询转换完成事件，没有内建超时。若事件一直缺失，CPU0 可能无法退出临界区，
+传感器刷新、显示和诊断会停滞，不能保证按期返回错误。
+
+[中断看门狗与任务看门狗](https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32s3/api-reference/system/wdts.html)
+分别监督中断受阻和任务长期失活。具体配置见目标构建的 `sdkconfig`。
+看门狗触发异常处理或复位不能为 ADC 调用给出耗时上界，也不能保证控制域的
+10 ms 截止或 H 桥物理关断。实板仍需验证转换异常、系统复位与复位期间的电平。
+
 ## 所有权与失败处理
 
 启动线程先验证所有路由互斥及 GPIO 输入输出能力，再逐一预装低电平并使能
@@ -78,8 +95,12 @@ M1/M2 和 M3/M4 分别使用一个计时器，时钟 10 MHz，递增周期 500 t
 产品固定链接 [observe.c](../components/drive/observe.c)，在量化前拒绝
 所有非零请求。只有主机 Mock 能在模拟 SDK 上测试有符号 PWM。
 窗口内各路提交逐一生效，发生失败立即中止并尝试全部关断。关断失败会锁存
-物理插座位和饱和计数，成功重试不清除历史。快照中的 `applied_ticks`
-只表明 SDK 确认的最近一次比较请求或关断结果，无法证明更新已到达引脚。
+物理插座位和饱和计数，成功重试不清除历史。`fb_drive_faults()` 将 Board
+开机及清理阶段的 GPIO 失败与 Drive 记录按插座位合并，计数相加并饱和至
+`UINT32_MAX`。一次全关失败只计一次，保留全部失败位。写入时对侧强制拉低
+失败同时记入写入和关断历史。随后全关若再失败，另计一次。
+快照中的 `applied_ticks` 只表明 SDK 确认的最近一次比较请求或关断结果，
+无法证明更新已到达引脚。
 实际换向波形、H 桥状态、停车距离和电流均未验证。
 
 ### 正交计数及回绕
