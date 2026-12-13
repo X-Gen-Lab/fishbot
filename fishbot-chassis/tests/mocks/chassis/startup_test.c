@@ -71,7 +71,12 @@ const esp_app_desc_t* esp_app_get_description(void) {
 bool fb_board_open(void) {
     assert(!s_board_open && !s_opens && !s_init);
     ++s_board_open;
-    return !fail("board");
+    if (fail("board")) {
+        s_driver.off_failed_mask |= 4u;
+        ++s_driver.off_failures;
+        return false;
+    }
+    return true;
 }
 
 bool fb_board_close(void) {
@@ -79,6 +84,10 @@ bool fb_board_close(void) {
     if (s_opens)
         assert(s_closes && s_cleanup);
     ++s_board_close;
+    if (fail("board-close")) {
+        s_driver.off_failed_mask |= 4u;
+        ++s_driver.off_failures;
+    }
     return !fail("board-close");
 }
 
@@ -714,6 +723,10 @@ static void check_startup(void) {
     assert(s_board_open == 1 && s_logs && !fb_chassis_read(NULL));
     if (fail("board")) {
         assert(s_board_close && !s_opens && !s_service && !s_worker && !s_diag);
+        fb_snapshot_t v;
+        assert(!fb_chassis_read(&v) && !v.permitted && !v.valid);
+        assert(v.boot == FB_DRIVE_FAILED);
+        assert(v.off_failed_mask == 4 && v.driver_off_failures == 1);
         return;
     }
     assert(s_opens == 1 && s_init == 1 &&
@@ -732,7 +745,9 @@ static void check_startup(void) {
         assert(!fb_chassis_read(&v));
         assert(v.boot == (fail("worker") ? FB_WORKER_FAILED : FB_DRIVE_FAILED));
         assert(!v.permitted && !v.valid);
-        assert(v.off_failed_mask == (fail("close") ? 8u : 0u));
+        unsigned mask = fail("close") ? 8u : fail("board-close") ? 4u : 0u;
+        assert(v.off_failed_mask == mask);
+        assert(v.driver_off_failures == (unsigned)(mask != 0));
         run(s_diag);
     } else {
         assert(!s_closes && !s_board_close && s_worker);

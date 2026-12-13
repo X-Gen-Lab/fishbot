@@ -58,8 +58,13 @@ void fb_chassis_start(void) {
     s_entered = true;
     if (!fb_board_open()) {
         bool closed = fb_board_close();
-        ESP_LOGE("board", "startup rejected, cleanup=%d", closed);
         fb_chassis_boot(FB_DRIVE_FAILED);
+        fb_drive_faults_t evidence = fb_drive_faults();
+        ESP_LOGE("board",
+                 "startup rejected, cleanup=%d off_mask=%u "
+                 "hw_api_failures=%u",
+                 closed, evidence.off_failed_mask,
+                 (unsigned)evidence.off_failures);
         return;
     }
     const esp_app_desc_t* app = esp_app_get_description();
@@ -92,14 +97,16 @@ void fb_chassis_start(void) {
     } else {
         s_worker = NULL;
         bool closed = fb_drive_close();
+        /* Board release attempts a final GPIO shutdown. Publish its result
+         * even if no control worker will ever run. */
+        if (closed && released && !fb_board_close())
+            ESP_LOGE("board", "retained resources after failed release");
         fb_chassis_boot(drive ? FB_WORKER_FAILED : FB_DRIVE_FAILED);
         fb_drive_faults_t evidence = fb_drive_faults();
         ESP_LOGE("drive",
                  "startup aborted, cleanup=%d prior_failure=%d "
                  "off_mask=%u",
                  closed, evidence.cleanup_failed, evidence.off_failed_mask);
-        if (closed && released && !fb_board_close())
-            ESP_LOGE("board", "retained resources after failed release");
     }
     if (xTaskCreatePinnedToCore(diagnostics, "diagnostics", 3072, NULL, 2, NULL,
                                 0) != pdPASS)
