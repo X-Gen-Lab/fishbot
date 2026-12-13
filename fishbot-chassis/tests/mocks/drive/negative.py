@@ -1,0 +1,48 @@
+"""Check that the drive oracles actually reject two safety regressions."""
+
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+COMPONENTS = HERE.parents[2] / "components"
+DRIVE = COMPONENTS / "drive"
+
+
+def reject(test, source, original, replacement, expected):
+    cc, generated, shims = sys.argv[1:]
+    text = (DRIVE / source).read_text(encoding="utf-8")
+    if text.count(original) != 1:
+        raise RuntimeError(f"review mutation site in {source}")
+    with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+        variant = Path(tmp) / source
+        variant.write_text(text.replace(original, replacement),
+                           encoding="utf-8")
+        sources = [variant, HERE / f"{test}.c", HERE / "mock_idf.c",
+                   COMPONENTS / "board/board.c"]
+        if source == "observe.c":
+            sources.append(DRIVE / "drive.c")
+        includes = [HERE, generated, shims, DRIVE, DRIVE / "include",
+                    COMPONENTS / "board/include", COMPONENTS / "common/include"]
+        binary = Path(tmp) / "mutant"
+        subprocess.run(
+            [cc, "-std=c99", "-UNDEBUG", "-Wall", "-Wextra", "-Werror",
+             *(f"-I{path}" for path in includes),
+             *sources, "-lm", "-o", binary],
+            check=True, timeout=15,
+        )
+        result = subprocess.run([binary], cwd=tmp, capture_output=True,
+                                text=True, timeout=5)
+        if (result.returncode == 0 or f"{test}.c" not in result.stderr
+                or expected not in result.stderr):
+            raise RuntimeError(f"missing oracle for {source}: {result}")
+        print(f"{test} rejected {source} mutation at {expected}")
+
+
+if __name__ == "__main__":
+    reject("mock_observe", "observe.c", "return duty == 0.0;",
+           "return duty <= 1.0;", "!fb_drive_write(NULL, i, rejected[j])")
+    reject("mock_drive", "drive.c", "if (!low(i))\n            ok = false;",
+           "if (!low(i)) { record_off_failure(); return false; }",
+           "fb_mock.force_calls == 8")

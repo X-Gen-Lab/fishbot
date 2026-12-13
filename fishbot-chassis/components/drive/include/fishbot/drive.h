@@ -1,0 +1,60 @@
+/** \file drive.h
+ *  \brief Single owner of four physical motor connectors. No wheel remapping.
+ */
+#ifndef FISHBOT_DRIVE_H
+#define FISHBOT_DRIVE_H
+
+#include "fishbot/types.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** \brief Boot-lifetime evidence. Bit zero denotes M1.
+ *  applied_ticks is the last signed compare request acknowledged by the SDK,
+ *  zero on successful force-low. Failed shutdown leaves the old value and
+ *  latches a bit. None of these fields proves the physical bridge state.
+ */
+typedef struct {
+    uint32_t off_failures;
+    unsigned off_failed_mask;
+    unsigned write_failed_mask;
+    int16_t applied_ticks[FB_WHEEL_COUNT];
+    bool cleanup_failed; /* sticky even if a later close succeeds */
+} fb_drive_faults_t;
+
+/** \brief Claim after Board opens and probe PCNT under force-low.
+ *  \return False rejects handoff. Call close to retry pending cleanup.
+ */
+bool fb_drive_open(void);
+
+/** \brief Startup owner only, before handoff. A failed release retains the
+ *  remaining handles and prevents reopening. A later close may retry.
+ */
+bool fb_drive_close(void);
+
+/** \brief Copy counts mod 2^32 in M1..M4 order. Invalid bits mean no sample.
+ *  \param[in,out] sample Caller-owned. start/end are monotonic microseconds.
+ */
+void fb_drive_sample(fb_feedback_t* sample);
+
+/** \brief Single control worker only. Cannot re-enable after a write fault.
+ *  \param[in] ctx Unused, may be NULL.
+ *  \param[in] socket Zero-based physical connector.
+ *  \param[in] duty Finite fraction in [-1,1]. Observe accepts zero only.
+ *  \return False aborts the transaction and attempts shutdown on all outputs.
+ */
+bool fb_drive_write(void* ctx, unsigned socket, double duty);
+
+/** \brief Force all eight outputs low without stopping at the first error.
+ *  \return True only for a live driver and successful SDK calls.
+ */
+bool fb_drive_off(void* ctx);
+
+/** \brief Value copy, only from the startup or control owner. */
+fb_drive_faults_t fb_drive_faults(void);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

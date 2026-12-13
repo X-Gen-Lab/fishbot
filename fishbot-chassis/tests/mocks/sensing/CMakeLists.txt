@@ -1,0 +1,86 @@
+set(shims "${CMAKE_CURRENT_BINARY_DIR}/idf")
+foreach(
+    header
+    IN
+    ITEMS
+        soc/sens_reg
+        driver/rmt_rx
+        driver/gpio
+        esp_timer
+        esp_rom_sys
+        esp_adc/adc_cali_scheme
+        esp_adc/adc_oneshot
+        freertos/FreeRTOS
+        freertos/queue
+)
+    file(
+        GENERATE OUTPUT
+        "${shims}/${header}.h"
+        CONTENT "#include \"mock_sdk.h\"\n"
+    )
+endforeach()
+add_executable(
+    mock_sensors
+    sensor_test.c
+    "${src}/sensing/sensors.c"
+    "${src}/sensing/battery.c"
+    "${src}/sensing/sonar.c"
+)
+target_include_directories(
+    mock_sensors
+    PRIVATE . "${shims}" "${src}/board/include"
+)
+target_link_libraries(mock_sensors PRIVATE sensing fb_config)
+foreach(
+    case
+    IN
+    ITEMS
+        normal
+        mpu
+        mpu-alt
+        lsm-alt
+        bad-id
+        configure
+        write
+        frame
+        stale
+        status
+        no-bus
+        queue
+        line
+        direction
+        channel
+        callback
+        enable
+        delete
+        timeout
+        disable
+        reenable
+        reset
+        late
+        noise
+        full
+        overflow
+        zero
+        near
+        receive
+        high
+        low
+        adc-pin
+        unit
+        adc-config
+        route
+        cal
+        clip
+        adc-read
+        voltage
+        cal-delete
+        unit-delete
+        unwind
+        gpio-reset
+        missing-adc
+        invalid-adc
+)
+    add_test(NAME sensing.${case} COMMAND mock_sensors ${case})
+    set_tests_properties(sensing.${case} PROPERTIES LABELS mock TIMEOUT 10)
+endforeach()
