@@ -1,0 +1,101 @@
+set(chassis "${FB_ROOT}/components/chassis")
+add_executable(mapping_test mapping_test.c "${chassis}/mapping.c")
+target_include_directories(mapping_test PRIVATE "${chassis}")
+target_link_libraries(mapping_test PRIVATE control fb_config)
+add_test(NAME chassis.mapping COMMAND mapping_test)
+set_tests_properties(chassis.mapping PROPERTIES LABELS host)
+
+find_package(Threads REQUIRED)
+set(shims "${CMAKE_CURRENT_BINARY_DIR}/idf")
+foreach(
+    header
+    IN
+    ITEMS
+        esp_timer
+        esp_task_wdt
+        esp_heap_caps
+        esp_app_desc
+        esp_log
+        freertos/FreeRTOS
+        freertos/task
+)
+    file(
+        GENERATE OUTPUT
+        "${shims}/${header}.h"
+        CONTENT "#include \"mock_sdk.h\"\n"
+    )
+endforeach()
+add_executable(
+    startup_test
+    startup_test.c
+    "${FB_ROOT}/main/main.c"
+    "${chassis}/chassis.c"
+    "${chassis}/control_loop.c"
+    "${chassis}/snapshot.c"
+    "${chassis}/mailbox.c"
+    "${chassis}/mapping.c"
+    "${FB_ROOT}/components/panel/ssd1306.c"
+)
+target_include_directories(
+    startup_test
+    PRIVATE
+        .
+        "${shims}"
+        "${chassis}"
+        "${chassis}/include"
+        "${FB_ROOT}/components/board/include"
+        "${FB_ROOT}/components/drive/include"
+        "${FB_ROOT}/components/sensing/include"
+)
+target_link_libraries(
+    startup_test
+    PRIVATE fb_config control panel_host Threads::Threads
+)
+foreach(
+    fault
+    IN
+    ITEMS
+        none
+        board
+        drive
+        close
+        i2c
+        gpio
+        prepare
+        sensors
+        worker
+        cleanup
+        diagnostics
+        combined
+        board-close
+        probe
+        init
+        transfer
+        timer-create
+        timer-start
+        timer-delete
+        skipped
+        timeout
+        delay
+        wdt-add
+        wdt-reset
+        off
+        retry
+        partial
+        cycle-saturated
+        publish-late
+        late-rewind
+        copy-late
+        copy-rewind
+        watchdog-retry
+        slow-sensors
+        late-callback
+        histogram
+)
+    add_test(NAME chassis.${fault} COMMAND startup_test ${fault})
+    set_tests_properties(chassis.${fault} PROPERTIES LABELS mock TIMEOUT 15)
+endforeach()
+foreach(test IN ITEMS mailbox session race)
+    add_test(NAME chassis.${test} COMMAND startup_test ${test})
+    set_tests_properties(chassis.${test} PROPERTIES LABELS host TIMEOUT 30)
+endforeach()
