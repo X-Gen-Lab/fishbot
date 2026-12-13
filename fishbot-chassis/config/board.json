@@ -1,0 +1,45 @@
+{
+  "soc": "esp32s3",
+  "cpu_mhz": 240,
+  "flash_bytes": 4194304,
+  "motor_pins": [
+    [
+      4,
+      5,
+      6,
+      7
+    ],
+    [
+      15,
+      16,
+      17,
+      18
+    ],
+    [
+      8,
+      3,
+      20,
+      19
+    ],
+    [
+      46,
+      9,
+      10,
+      11
+    ]
+  ],
+  "sda_pin": 12,
+  "scl_pin": 13,
+  "i2c_hz": 100000,
+  "oled_addr": 60,
+  "imu_addr": 106,
+  "adc_pin": 14,
+  "divider": 5.02,
+  "trig_pin": 21,
+  "echo_pin": 47,
+  "led_pin": 48,
+  "uart_tx": 43,
+  "uart_rx": 44,
+  "pwm_clock_hz": 10000000,
+  "pwm_hz": 20000
+}

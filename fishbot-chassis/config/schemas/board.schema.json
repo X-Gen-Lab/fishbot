@@ -1,0 +1,109 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "soc",
+    "cpu_mhz",
+    "flash_bytes",
+    "motor_pins",
+    "sda_pin",
+    "scl_pin",
+    "i2c_hz",
+    "oled_addr",
+    "imu_addr",
+    "adc_pin",
+    "divider",
+    "trig_pin",
+    "echo_pin",
+    "led_pin",
+    "uart_tx",
+    "uart_rx",
+    "pwm_clock_hz",
+    "pwm_hz"
+  ],
+  "properties": {
+    "soc": {
+      "const": "esp32s3"
+    },
+    "cpu_mhz": {
+      "const": 240
+    },
+    "flash_bytes": {
+      "const": 4194304
+    },
+    "motor_pins": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": {
+        "type": "array",
+        "minItems": 4,
+        "maxItems": 4,
+        "items": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 48
+        }
+      }
+    },
+    "sda_pin": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 48
+    },
+    "scl_pin": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 48
+    },
+    "i2c_hz": {
+      "const": 100000
+    },
+    "oled_addr": {
+      "const": 60
+    },
+    "imu_addr": {
+      "const": 106
+    },
+    "adc_pin": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 48
+    },
+    "divider": {
+      "const": 5.02
+    },
+    "trig_pin": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 48
+    },
+    "echo_pin": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 48
+    },
+    "led_pin": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 48
+    },
+    "uart_tx": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 48
+    },
+    "uart_rx": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 48
+    },
+    "pwm_clock_hz": {
+      "const": 10000000
+    },
+    "pwm_hz": {
+      "const": 20000
+    }
+  }
+}

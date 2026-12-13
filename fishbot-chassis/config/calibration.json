@@ -1,0 +1,36 @@
+{
+  "source": "V2 d23c0476",
+  "track_m": 0.36,
+  "wheelbase_m": 0.216,
+  "meters_per_count": [
+    0.000103133,
+    0.000103133,
+    0.000103133,
+    0.000103133
+  ],
+  "wheel_radius_m": null,
+  "drive_ratio": null,
+  "imu_vertical_axis": null,
+  "gyro_bias_radps": null,
+  "commissioned": false,
+  "wheel_positions": [
+    null,
+    null,
+    null,
+    null
+  ],
+  "motor_sign": [
+    -1,
+    1,
+    -1,
+    1
+  ],
+  "encoder_sign": [
+    1,
+    -1,
+    1,
+    -1
+  ],
+  "battery_divider_calibrated": null,
+  "sonar_scale": null
+}

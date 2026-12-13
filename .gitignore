@@ -13,3 +13,4 @@ out/
 *.pem
 /.vscode/
 /FishBot-ESP-IDF-v6.1.1.html
+/fishbot-chassis/docs/esp-idf-v6.1.1-architecture.md

@@ -1,0 +1,99 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "source",
+    "track_m",
+    "wheelbase_m",
+    "meters_per_count",
+    "wheel_radius_m",
+    "drive_ratio",
+    "imu_vertical_axis",
+    "gyro_bias_radps",
+    "commissioned",
+    "wheel_positions",
+    "motor_sign",
+    "encoder_sign",
+    "battery_divider_calibrated",
+    "sonar_scale"
+  ],
+  "properties": {
+    "source": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "track_m": {
+      "$ref": "#/definitions/dimension"
+    },
+    "wheelbase_m": {
+      "$ref": "#/definitions/dimension"
+    },
+    "meters_per_count": {
+      "$ref": "#/definitions/four"
+    },
+    "wheel_radius_m": {
+      "const": null
+    },
+    "drive_ratio": {
+      "const": null
+    },
+    "imu_vertical_axis": {
+      "const": null
+    },
+    "gyro_bias_radps": {
+      "const": null
+    },
+    "commissioned": {
+      "const": false
+    },
+    "wheel_positions": {
+      "const": [
+        null,
+        null,
+        null,
+        null
+      ]
+    },
+    "motor_sign": {
+      "const": [
+        -1,
+        1,
+        -1,
+        1
+      ]
+    },
+    "encoder_sign": {
+      "const": [
+        1,
+        -1,
+        1,
+        -1
+      ]
+    },
+    "battery_divider_calibrated": {
+      "const": null
+    },
+    "sonar_scale": {
+      "const": null
+    }
+  },
+  "definitions": {
+    "dimension": {
+      "type": "number",
+      "minimum": 0.001,
+      "maximum": 10
+    },
+    "four": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": {
+        "type": "number",
+        "minimum": 1e-08,
+        "exclusiveMaximum": 1
+      }
+    }
+  }
+}
