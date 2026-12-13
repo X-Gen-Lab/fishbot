@@ -28,6 +28,7 @@ typedef struct {
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static fb_timing_t s_timing;
 static fb_snapshot_t s_slots[2];
+static uint64_t s_epochs[2];
 static unsigned s_visible;
 static fb_readings_t s_values = {.imu_status = FB_NO_DEVICE,
                                  .sonar_status = FB_NO_DEVICE,
@@ -74,6 +75,7 @@ bool fb_chassis_read(fb_snapshot_t* out) {
         return false;
     portENTER_CRITICAL(&s_lock);
     *out = s_slots[s_visible];
+    uint64_t epoch = s_epochs[s_visible];
     portEXIT_CRITICAL(&s_lock);
     fb_chassis_sensors(&out->sensors);
     uint64_t now = esp_timer_get_time();
@@ -85,7 +87,7 @@ bool fb_chassis_read(fb_snapshot_t* out) {
     }
     out->permitted = fresh && out->commissioned && out->arm_epoch &&
                      (out->state == FB_RUN || out->state == FB_ARMED) &&
-                     now < out->deadline && !fb_mailbox_cancelled(NULL);
+                     now < out->deadline && fb_mailbox_current(epoch);
     return fresh;
 }
 
@@ -153,6 +155,7 @@ void fb_chassis_publish(fb_controller_t* c, const fb_feedback_t* sample,
     memcpy(next.measured, c->measured, sizeof next.measured);
     fb_drive_faults_t f = fb_drive_faults();
     driver_status(&next, &f);
+    uint64_t epoch = fb_mailbox_epoch();
 
     /* The unseen slot remains private even if the copy or its unlock
      * crosses the deadline. The second lock commits the validated slot. */
@@ -162,6 +165,7 @@ void fb_chassis_publish(fb_controller_t* c, const fb_feedback_t* sample,
     uint32_t old = s_slots[s_visible].missed;
     next.missed = missed > UINT32_MAX - old ? UINT32_MAX : old + missed;
     s_slots[slot] = next;
+    s_epochs[slot] = epoch;
     portEXIT_CRITICAL(&s_lock);
 
     portENTER_CRITICAL(&s_lock);

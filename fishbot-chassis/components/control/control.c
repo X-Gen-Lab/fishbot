@@ -54,10 +54,13 @@ static bool configured(const fb_calibration_t* g) {
     return true;
 }
 
-void fb_control_init(fb_controller_t* c, const fb_calibration_t* cfg) {
+void fb_control_init(fb_controller_t* c, const fb_calibration_t* cfg,
+                     uint32_t boot_id) {
     memset(c, 0, sizeof *c);
     c->cfg = *cfg;
-    if (!configured(cfg) || !fb_plan_init(&c->planner, &cfg->limits)) {
+    c->generation = (uint64_t)boot_id << 32;
+    if ((cfg->commissioned && !boot_id) || !configured(cfg) ||
+        !fb_plan_init(&c->planner, &cfg->limits)) {
         c->reason = FB_BAD_CONFIG;
         c->state = FB_FAULT;
         c->faults = 1;
@@ -90,7 +93,8 @@ static void timing_fault(fb_controller_t* c, uint64_t now);
 
 /** \brief           Issue a fresh token only for a commissioned session. */
 static void idle(fb_controller_t* c, uint64_t now) {
-    if (c->session && c->cfg.commissioned && c->generation == UINT64_MAX) {
+    if (c->session && c->cfg.commissioned &&
+        (uint32_t)c->generation == UINT32_MAX) {
         timing_fault(c, now);
         return;
     }
@@ -103,7 +107,7 @@ static void idle(fb_controller_t* c, uint64_t now) {
 static bool fresh(const fb_request_t* r, const fb_controller_t* c,
                   uint64_t token, uint64_t now) {
     uint64_t since = c->state == FB_IDLE ? c->idle_since : c->armed_since;
-    return r->received >= since && r->received - since >= r->source_age_us &&
+    return r->received > since && r->received - since > r->source_age_us &&
            token && r->session == c->session && r->token == token && r->seq &&
            r->received <= now && now < r->deadline &&
            r->source_age_us < FB_MAX_TTL_US &&
@@ -169,7 +173,7 @@ static void supervise(fb_controller_t* c, const fb_mailbox_t* m, uint64_t now) {
     bool changed = m->session != c->session;
     if (changed) {
         c->session = m->session;
-        c->request_id = 0;
+        c->request_id = c->seen_enable = 0;
         c->last_seq = 0;
     }
     if (c->state == FB_BOOT) {
@@ -193,21 +197,29 @@ static void supervise(fb_controller_t* c, const fb_mailbox_t* m, uint64_t now) {
         if (now - c->idle_since >= 2000000)
             idle(c, now);
         const fb_request_t* r = &m->enable;
-        if (m->has_enable && stopped(c, now) && c->cfg.commissioned &&
-            fresh(r, c, c->idle_token, now) && r->received >= c->idle_since &&
-            r->seq > c->request_id && !r->velocity.x && !r->velocity.y &&
-            !r->velocity.yaw) {
-            if (UINT64_MAX - now < FB_MAX_TTL_US ||
-                c->generation == UINT64_MAX) {
+        if (!m->has_enable || !c->idle_token || r->session != c->session ||
+            r->token != c->idle_token || r->seq <= c->seen_enable)
+            return;
+        /* Consume even a rejected request. Silence or time passing cannot
+         * turn a replay into a new application for permission. */
+        c->seen_enable = r->seq;
+        if (stopped(c, now) && c->cfg.commissioned &&
+            fresh(r, c, c->idle_token, now) && c->checked_us < r->deadline &&
+            !r->velocity.x && !r->velocity.y && !r->velocity.yaw) {
+            if ((uint32_t)c->generation == UINT32_MAX) {
                 timing_fault(c, now);
                 return;
             }
+            /* A request naming the not-yet-issued grant is not a valid
+             * pipelined command. Reject the pair before issuing it. */
+            if (m->has_drive && m->drive.token == c->generation + 1)
+                return;
             c->request_id = r->seq;
             c->idle_token = 0;
             c->arm_epoch = ++c->generation;
-            c->deadline = now + FB_MAX_TTL_US;
+            c->deadline = r->deadline;
             c->state = FB_ARMED;
-            c->last_receipt = c->armed_since = now;
+            c->last_receipt = c->armed_since = c->checked_us;
             c->reason = FB_OKAY;
             c->last_seq = 0;
         }
@@ -450,12 +462,27 @@ void fb_control_step(fb_controller_t* c, const fb_feedback_t* s,
     memcpy(c->counts, s->count, sizeof c->counts);
     c->previous = now;
     c->prev_release = s->release;
+    if (c->state == FB_IDLE && m->has_enable) {
+        bool cancel = a->cancelled(a->ctx);
+        if (!fb_control_checkpoint(c, s, a->clock_us(a->ctx)))
+            goto off;
+        if (cancel) {
+            halt(c, FB_REVOKED, c->checked_us, false);
+            goto off;
+        }
+    }
+    uint64_t prior_deadline = c->deadline;
     supervise(c, m, now);
     if (c->state != FB_RUN ||
         !compute(c, (uint32_t)dt, now, target, integral, duty))
         goto off;
     if (!guard(c, s, a))
         goto off;
+    /* A replacement cannot bridge an expiry during computation. */
+    if (c->checked_us >= prior_deadline) {
+        halt(c, FB_EXPIRED, c->checked_us, false);
+        goto off;
+    }
     committing = true;
     commit_start = c->checked_us;
     for (unsigned i = 0; i < 4; ++i) {
@@ -497,6 +524,8 @@ off:
         commit_start = c->checked_us;
     }
     fb_control_off(c, a);
+    if (c->state == FB_ARMED && a->cancelled(a->ctx))
+        halt(c, FB_REVOKED, c->checked_us, false);
     if (!fb_control_checkpoint(c, s, a->clock_us(a->ctx)) && !already_late) {
         fb_control_off(c, a);
         fb_control_checkpoint(c, s, a->clock_us(a->ctx));

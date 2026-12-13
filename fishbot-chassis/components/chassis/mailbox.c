@@ -8,6 +8,7 @@
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static fb_mailbox_t s_pending;
 static uint64_t s_generation;
+static uint64_t s_withdrawals;
 
 void fb_chassis_session(uint64_t session) {
     portENTER_CRITICAL(&s_lock);
@@ -54,8 +55,13 @@ void fb_chassis_stop(bool emergency) {
 void fb_mailbox_take(fb_mailbox_t* out) {
     portENTER_CRITICAL(&s_lock);
     *out = s_pending;
-    if (out->revoke || out->emergency)
+    if (out->revoke || out->emergency) {
         out->has_enable = out->has_drive = false;
+        if (s_withdrawals != UINT64_MAX)
+            ++s_withdrawals;
+        if (s_withdrawals == UINT64_MAX)
+            s_pending.emergency = out->emergency = true;
+    }
     s_pending.has_drive = false;
     s_pending.has_enable = false;
     s_pending.revoke = false;
@@ -68,4 +74,19 @@ bool fb_mailbox_cancelled(void* ctx) {
     bool stop = s_pending.revoke || s_pending.emergency;
     portEXIT_CRITICAL(&s_lock);
     return stop;
+}
+
+uint64_t fb_mailbox_epoch(void) {
+    portENTER_CRITICAL(&s_lock);
+    uint64_t value = s_withdrawals;
+    portEXIT_CRITICAL(&s_lock);
+    return value;
+}
+
+bool fb_mailbox_current(uint64_t epoch) {
+    portENTER_CRITICAL(&s_lock);
+    bool valid =
+        epoch == s_withdrawals && !s_pending.revoke && !s_pending.emergency;
+    portEXIT_CRITICAL(&s_lock);
+    return valid;
 }

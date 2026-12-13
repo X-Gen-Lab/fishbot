@@ -77,7 +77,7 @@ void fb_plant_init(fb_plant_t* p, bool mecanum, uint32_t seed) {
     p->geometry = model.g;
     memcpy(p->motor_sign, model.motor_sign, sizeof p->motor_sign);
     memcpy(p->encoder_sign, model.encoder_sign, sizeof p->encoder_sign);
-    fb_control_init(&p->control, &model);
+    fb_control_init(&p->control, &model, 1);
 }
 
 /** \brief           Integrate a viscous response exactly over a held input. */

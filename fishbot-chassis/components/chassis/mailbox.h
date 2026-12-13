@@ -24,4 +24,10 @@ void fb_mailbox_take(fb_mailbox_t* out);
 
 /** \brief Check for revocation arriving during commit. Context unused. */
 bool fb_mailbox_cancelled(void* ctx);
+
+/** \brief Stamp a snapshot with the last stop consumed by the sole worker. */
+uint64_t fb_mailbox_epoch(void);
+
+/** \brief Reject a snapshot withdrawn before or after mailbox consumption. */
+bool fb_mailbox_current(uint64_t epoch);
 #endif

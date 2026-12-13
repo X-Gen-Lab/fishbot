@@ -18,7 +18,7 @@ bool fb_chassis_prepare(void) {
     if (s_board_profile.commissioned || s_board_mapping.verified ||
         !fb_map_calibration(&s_board_mapping, &s_board_profile, &logical))
         return false;
-    fb_control_init(&s_owner, &logical);
+    fb_control_init(&s_owner, &logical, 0);
     return s_owner.state == FB_BOOT;
 }
 

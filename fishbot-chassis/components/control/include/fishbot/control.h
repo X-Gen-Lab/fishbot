@@ -55,7 +55,7 @@ typedef struct {
     fb_drive_state_t state;
     fb_drive_reason_t reason;
     uint64_t session, generation, idle_token, arm_epoch, request_id, last_seq;
-    uint64_t checked_us;
+    uint64_t checked_us, seen_enable;
     uint64_t last_receipt, armed_since, deadline, previous, prev_release,
         stop_since, idle_since, quiet_since;
     uint32_t counts[4], cycle, worst_us, faults, stall_us[4];
@@ -104,8 +104,12 @@ bool fb_command_window(fb_request_t* r, uint64_t issued, uint64_t epoch_now,
  * \brief           Initialize private worker state or latch a config fault.
  * \param[out]      c: Exclusive controller, retained by the caller.
  * \param[in]       cfg: Static calibration copied during startup.
+ * \param[in]       boot_id: Zero for Observe. A commissioned owner must
+ *                  supply a nonzero ID never reused across controller
+ *                  resets in the same command domain.
  */
-void fb_control_init(fb_controller_t* c, const fb_calibration_t* cfg);
+void fb_control_init(fb_controller_t* c, const fb_calibration_t* cfg,
+                     uint32_t boot_id);
 
 /**
  * \brief           Retune the PI between steps on the exclusive worker.

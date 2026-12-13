@@ -95,7 +95,11 @@ foreach(
     add_test(NAME chassis.${fault} COMMAND startup_test ${fault})
     set_tests_properties(chassis.${fault} PROPERTIES LABELS mock TIMEOUT 15)
 endforeach()
-foreach(test IN ITEMS mailbox session race)
+foreach(
+    test
+    IN
+    ITEMS mailbox session race renew withdraw emergency
+)
     add_test(NAME chassis.${test} COMMAND startup_test ${test})
     set_tests_properties(chassis.${test} PROPERTIES LABELS host TIMEOUT 30)
 endforeach()

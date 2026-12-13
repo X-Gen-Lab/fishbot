@@ -20,11 +20,12 @@ typedef struct {
     fb_feedback_t f;
     unsigned fail_at, writes, revoke_at, off_count;
     uint64_t time, cost, first_cost;
-    bool refuse_off, first_off_fail;
+    bool refuse_off, first_off_fail, cancel_pending, cancel_on_off;
     uint64_t off_cost;
     unsigned calls, rewind;
 } fb_rig_t;
 
+static uint32_t s_boot_id;
 static const fb_calibration_t s_standard = {
     .g = {FB_DIFFERENTIAL, .36, .216, .5, {.0001, .0001, .0001, .0001}},
     /* One-sample test limits isolate the original PI and reversal vectors. */
@@ -49,7 +50,7 @@ static uint64_t tick(void* v) {
 /** \brief           Cancel at a specific actuator boundary. */
 static bool revoked(void* v) {
     fb_rig_t* r = v;
-    return r->revoke_at && r->revoke_at == r->writes;
+    return r->cancel_pending || (r->revoke_at && r->revoke_at == r->writes);
 }
 
 /** \brief           Charge simulated time and verify bounded duty. */
@@ -64,6 +65,7 @@ static bool write_wheel(void* v, unsigned i, double duty) {
 static bool off(void* v) {
     fb_rig_t* r = v;
     ++r->off_count;
+    r->cancel_pending |= r->cancel_on_off;
     r->time += r->off_cost;
     bool fail = r->first_off_fail;
     r->first_off_fail = false;
@@ -101,7 +103,7 @@ static void start(fb_rig_t* r, bool commissioned) {
             .valid = 15, .release = 1000000, .start = 1000100, .end = 1000200}};
     fb_calibration_t g = s_standard;
     g.commissioned = commissioned;
-    fb_control_init(&r->c, &g);
+    fb_control_init(&r->c, &g, commissioned ? ++s_boot_id : 0);
     wait_steps(r, 12);
     assert(r->c.state == FB_IDLE && r->c.disabled);
 }
@@ -174,7 +176,7 @@ static void authorization(void) {
     send(&r, .1);
     step(&r);
     assert(r.c.arm_epoch && !r.c.disabled);
-    fb_control_init(&r.c, &s_standard);
+    fb_control_init(&r.c, &s_standard, ++s_boot_id);
     assert(!r.c.arm_epoch && !r.c.idle_token && r.c.state == FB_BOOT);
     r.m.has_drive = true;
     step(&r);
@@ -187,6 +189,108 @@ static void authorization(void) {
     assert(r.c.reason == FB_TIMING && r.c.disabled && !r.c.arm_epoch);
     assert(r.c.state == FB_FAULT && !r.writes);
     puts("PASS age plus budget, commissioning, boot reset, exhausted epoch");
+}
+
+/** \brief           Repeat the exact boot clock, session and old request pair.
+ */
+static void replay_boot(void) {
+    fb_rig_t r;
+    arm(&r);
+    fb_request_t enable = r.m.enable;
+    send(&r, .1);
+    fb_request_t velocity = r.m.drive;
+    step(&r);
+    assert(r.c.state == FB_RUN && r.writes == 4);
+    start(&r, true);
+    assert(r.f.end == enable.received && r.m.session == enable.session);
+    assert(r.c.idle_token != enable.token);
+    r.m.enable = enable;
+    r.m.has_enable = true;
+    step(&r);
+    r.m.drive = velocity;
+    r.m.has_drive = true;
+    step(&r);
+    assert(r.c.state == FB_IDLE && !r.c.arm_epoch && !r.writes);
+    fb_control_init(&r.c, &s_standard, 0);
+    step(&r);
+    assert(r.c.state == FB_FAULT && r.c.reason == FB_BAD_CONFIG && !r.writes);
+    start(&r, true);
+    r.c.generation |= UINT32_MAX;
+    r.m.enable = make(&r, r.c.idle_token, 0);
+    r.m.has_enable = true;
+    step(&r);
+    assert(r.c.state == FB_FAULT && r.c.reason == FB_TIMING && !r.writes);
+    puts("PASS reboot replay, absent boot authority, per-boot exhaustion");
+}
+
+/** \brief           Check the actual grant clock and both revoke boundaries. */
+static void grant_time(void) {
+    fb_rig_t r;
+    for (int i = 0; i < 5; ++i) {
+        start(&r, true);
+        r.m.enable = make(&r, r.c.idle_token, 0);
+        assert(fb_command_window(&r.m.enable, 1234, 1234, 1, 0, r.f.end - 999));
+        r.m.has_enable = true;
+        r.rewind = i == 0 ? 10 : 0;
+        r.off_cost = i == 1 ? 1 : 0;
+        r.cancel_pending = i == 2;
+        r.cancel_on_off = i == 3;
+        step(&r);
+        if (i == 4) {
+            assert(r.c.state == FB_ARMED &&
+                   r.c.deadline == r.m.enable.deadline);
+            send(&r, .1);
+            step(&r);
+            assert(r.c.reason == FB_EXPIRED);
+        }
+        assert(!r.writes && !r.c.arm_epoch && r.c.disabled);
+        if (i == 2 || i == 3)
+            assert(r.c.reason == FB_REVOKED);
+    }
+    arm(&r);
+    r.c.deadline = r.f.end + 1;
+    r.rewind = 10;
+    send(&r, .1);
+    step(&r);
+    assert(r.c.reason == FB_EXPIRED && !r.writes && !r.c.arm_epoch);
+    puts("PASS grant expiry, cancellation at entry and off, old lease expiry");
+}
+
+/** \brief           Rejected requests cannot become valid after waiting. */
+static void replay_denied(void) {
+    fb_rig_t r;
+    start(&r, true);
+    ++r.f.count[0];
+    step(&r);
+    r.m.enable = make(&r, r.c.idle_token, 0);
+    r.m.has_enable = true;
+    step(&r);
+    assert(r.c.state == FB_IDLE && !r.c.request_id);
+    wait_steps(&r, 10);
+    r.m.has_enable = true;
+    step(&r);
+    assert(r.c.state == FB_IDLE && !r.c.request_id && !r.writes);
+    r.m.enable = make(&r, r.c.idle_token, 0);
+    ++r.m.enable.seq;
+    r.m.has_enable = true;
+    step(&r);
+    assert(r.c.state == FB_ARMED && r.c.request_id == 2);
+    start(&r, true);
+    r.m.enable = make(&r, r.c.idle_token, 0);
+    r.m.drive = make(&r, r.c.generation + 1, .1);
+    r.m.has_enable = r.m.has_drive = true;
+    step(&r);
+    assert(r.c.state == FB_IDLE && !r.writes);
+    r.m.has_drive = true;
+    step(&r);
+    assert(r.c.state == FB_IDLE && !r.c.arm_epoch && !r.writes);
+    arm(&r);
+    send(&r, .1);
+    r.m.drive.received = r.c.armed_since;
+    r.m.drive.deadline = r.c.armed_since + FB_MAX_TTL_US;
+    step(&r);
+    assert(r.c.reason == FB_BAD_COMMAND && !r.writes);
+    puts("PASS denied sequence, simultaneous preplay, grant-time equality");
 }
 
 /** \brief           Preserve every microsecond at strict boundary values. */
@@ -751,6 +855,9 @@ static void stall_budget(void) {
 /** \brief           Exercise command age, output gates and feedback limits. */
 int main(void) {
     authorization();
+    replay_boot();
+    grant_time();
+    replay_denied();
     timing_limits();
     proposal();
     stall_budget();

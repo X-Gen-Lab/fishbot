@@ -424,7 +424,7 @@ static void check_session(void) {
     fb_controller_t c;
     fb_calibration_t cfg = s_board_profile;
     cfg.commissioned = true;
-    fb_control_init(&c, &cfg);
+    fb_control_init(&c, &cfg, 1);
     fb_chassis_session(1);
     const fb_actuator_t a = {NULL, local_time, fb_mailbox_cancelled,
                              fb_drive_write, fb_drive_off};
@@ -465,6 +465,22 @@ static void check_session(void) {
             fb_snapshot_t after;
             assert(fb_chassis_read(&after) && after.permitted);
             assert(after.arm_epoch == view.arm_epoch);
+            if (!fail("session")) {
+                uint64_t epoch = fb_mailbox_epoch();
+                assert(fb_mailbox_current(epoch));
+                if (fail("renew"))
+                    fb_chassis_session(2);
+                else
+                    fb_chassis_stop(fail("emergency"));
+                assert(fb_chassis_read(&after) && !after.permitted);
+                assert(!fb_mailbox_current(epoch));
+                fb_mailbox_take(&m);
+                assert(m.revoke && m.emergency == fail("emergency"));
+                assert(fb_chassis_read(&after) && !after.permitted);
+                assert(after.cycle == view.cycle && !fb_mailbox_current(epoch));
+                assert(fb_mailbox_epoch() != epoch);
+                return;
+            }
         }
         if (i == 13) {
             assert(view.state == FB_STOP && !view.permitted && !view.arm_epoch);
@@ -478,7 +494,7 @@ static void check_session(void) {
 /** \brief Check that saturated cycle indices never erase the first fault. */
 static void check_saturation(void) {
     fb_controller_t c;
-    fb_control_init(&c, &s_board_profile);
+    fb_control_init(&c, &s_board_profile, 0);
     c.cycle = UINT32_MAX - 1;
     const fb_actuator_t a = {NULL, local_time, fb_mailbox_cancelled,
                              fb_drive_write, fb_drive_off};
@@ -504,7 +520,7 @@ static void check_saturation(void) {
 /** \brief Observe bucket edges, a deadline equality and an invalid clock. */
 static void check_histogram(void) {
     fb_controller_t c;
-    fb_control_init(&c, &s_board_profile);
+    fb_control_init(&c, &s_board_profile, 0);
     const fb_actuator_t a = {NULL, local_time, fb_mailbox_cancelled,
                              fb_drive_write, fb_drive_off};
     s_in_worker = true;
@@ -559,7 +575,7 @@ static void* reader(void* arg) {
 
 static void check_concurrency(void) {
     fb_controller_t c;
-    fb_control_init(&c, &s_board_profile);
+    fb_control_init(&c, &s_board_profile, 0);
     fb_feedback_t f = {.release = s_now, .start = s_now, .end = s_now};
     pthread_t peer;
     assert(pthread_barrier_init(&s_phase, NULL, 2) == 0);
@@ -729,7 +745,8 @@ int main(int argc, char** argv) {
     s_case = argv[1];
     if (fail("mailbox"))
         check_mailbox();
-    else if (fail("session"))
+    else if (fail("session") || fail("renew") || fail("withdraw") ||
+             fail("emergency"))
         check_session();
     else if (fail("race"))
         check_concurrency();
