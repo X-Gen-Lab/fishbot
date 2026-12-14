@@ -11,7 +11,7 @@ from jsonschema import Draft7Validator
 ROOT = Path(__file__).resolve().parents[1]
 NAMES = ("board", "chassis", "calibration")
 # Independently reviewed wiring and peripheral limits. Change with board review.
-V2 = "e477cbc153f5e43a95beb58482914b46def8b685102a47c640027ffad43f32ab"
+V2 = "1a99f36252f663eb401abf47a5416ff72de4de2507f3692f7bcbddbf7e26346c"
 
 
 def decode(path):
@@ -48,7 +48,7 @@ def validate(inputs):
     if digest(b) != V2:
         raise ValueError("unreviewed V2 wiring or resource change")
     if (cal["commissioned"] is not False or cfg["mode"] != "observe"
-            or cfg["chassis"] != "differential"
+            or cfg["chassis"] != "mecanum_x"
             or any(v is not None for v in cal["wheel_positions"])):
         raise ValueError("unverified vehicle must remain in Observe")
     u = cfg["control"]
@@ -90,7 +90,7 @@ def render(inputs, commit="unknown"):
 #define FB_CONFIG_SHA256 "{digest(inputs)}"
 typedef char fb_period_check_t[FB_PERIOD_US == {cfg['period_us']} ? 1 : -1];
 static const fb_calibration_t s_board_profile = {{
-    .g = {{FB_DIFFERENTIAL, {cal['track_m']}, {cal['wheelbase_m']},
+    .g = {{FB_{cfg['chassis'].upper()}, {cal['track_m']}, {cal['wheelbase_m']},
           {u['wheel_mps']}, {vector(cal['meters_per_count'])}}},
     .limits = {limits},
     .motor_sign = {vector(cal['motor_sign'])},

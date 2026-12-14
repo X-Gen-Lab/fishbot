@@ -1,4 +1,5 @@
 """Schedule inputs and verify traces. Dynamics, control and estimation live in C."""
+import argparse
 import csv
 import hashlib
 import io
@@ -7,7 +8,6 @@ import math
 from pathlib import Path
 import statistics
 import subprocess
-import sys
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -27,15 +27,15 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def check_metrics(name, case, result):
+def check_metrics(name, case, result, resolution):
     position = result["peak_position_error_m"]
     if name == "slip":
         require(position > .005, "slip did not separate truth and odometry")
     elif "latch" not in case:
         require(position < .035 and result["peak_yaw_error_rad"] < .08, f"{name}: pose error")
     if name == "straight":
-        require(max(result["encoder_mae_mps"], result["steady_mae_mps"]) <= .0103133 and
-                result["settling_s"] <= 2.8 and result["overshoot_mps"] <= .0103133,
+        require(max(result["encoder_mae_mps"], result["steady_mae_mps"]) <= resolution and
+                result["settling_s"] <= 2.8 and result["overshoot_mps"] <= resolution,
                 f"straight: step metrics {result}")
 
 
@@ -145,7 +145,7 @@ def verify_schedule(case, rows, check):
         check(all(r["timing_faults"] >= 1 for r in rows[AT:]), "lost timing fault")
 
 
-def evaluate(name, case, rows):
+def evaluate(name, case, rows, resolution):
     def check(ok, message):
         require(ok, f"{name}: {message}")
 
@@ -225,7 +225,8 @@ def evaluate(name, case, rows):
                       "expected lateral and angular reversals")
         if name == "low_speed":
             check(.02 < rows[-1]["x"] < .07 and rows[-1]["t0"] == .012 and
-                  {r["w0"] for r in rows[200:]} == {.0103133, .0206266}, "encoder quantization")
+                  {r["w0"] for r in rows[200:]} == {resolution, 2 * resolution},
+                  "encoder quantization")
         if name == "load":
             before = statistics.mean(r["body_vx"] for r in rows[AT-30:AT])
             loaded = statistics.mean(r["body_vx"] for r in rows[AT:AT+30])
@@ -253,18 +254,58 @@ def evaluate(name, case, rows):
         encoder = statistics.mean(abs(r["vx"] - .1) for r in rows[314:])
         steady = statistics.mean(abs(r["body_vx"] - .1) for r in rows[314:])
         result.update(encoder_mae_mps=encoder, settling_s=settled, overshoot_mps=overshoot, steady_mae_mps=steady)
-    check_metrics(name, case, result)
+    check_metrics(name, case, result, resolution)
     return result
 
 
-def main(runner, out):
+def read_trace(data):
+    return [{k: float(v) for k, v in row.items()}
+            for row in csv.DictReader(io.StringIO(data.decode()))]
+
+
+def check_x_limits(runner, seed):
+    """Check the analytic three-sample response to four oversized commands."""
+    turn = .1965 * 1.582697
+    mixed = tuple(.311 * v / .47325 for v in (.02675, .47325, .27675, .22325))
+    for command, goal in (
+        ((1, 0, 0), (.311,) * 4),
+        ((0, -1, 0), (.311, -.311, -.311, .311)),
+        ((0, 0, 2), (-turn, turn, -turn, turn)),
+        ((.25, .125, .5), mixed),
+    ):
+        case = dict(cmd=command, x=True)
+        cfg = dict(seed=seed, steps=64)
+        inputs = ("\n".join(schedule(cfg, case)) + "\n").encode()
+        run = subprocess.run([runner], input=inputs, capture_output=True, check=True)
+        rows = read_trace(run.stdout)
+        require(len(rows) == cfg["steps"], "short X limits trace")
+        verify_schedule(case, rows, require)
+        peak = max(map(abs, goal))
+        for tick, row in enumerate(rows[14:], 1):
+            # 2.5 m/s² on a 10 ms grid, with two initial zero samples.
+            ramp = sum(min(peak, max(0, tick-j) * .025) for j in range(3)) / 3
+            require(row["state"] == 3 and all(
+                abs(row[f"t{i}"] - ramp * v / peak) < 1e-10
+                for i, v in enumerate(goal)), f"X limits {command} at step {tick}")
+    print("PASS X translation, yaw and mixed wheel limits with three-sample ramp")
+
+
+def main(runner, out, baseline=False):
     out.mkdir(parents=True, exist_ok=True)
     config = (HERE / "scenarios.json").read_bytes()
     (out / "model.json").write_bytes((HERE / "model.json").read_bytes())
-    (out / "scenarios.json").write_bytes(config)
     cfg = json.loads(config)
     require(cfg["seed"] == 20261213 and cfg["steps"] == 520 and
             set(cfg["cases"]) == CASES, "SIL suite drift")
+    # The original suite mixes skid steering and X rollers. Exercise every
+    # original command and disturbance on the new product's X geometry too.
+    resolution = .0103133 if baseline else .0076159
+    if not baseline:
+        check_x_limits(runner, cfg["seed"])
+        for case in cfg["cases"].values():
+            case["x"] = True
+        config = (json.dumps(cfg, indent=2) + "\n").encode()
+    (out / "scenarios.json").write_bytes(config)
     results, samples, traces = {}, [], {}
     start = time.monotonic()
     for name, case in cfg["cases"].items():
@@ -278,13 +319,12 @@ def main(runner, out):
         samples.extend(timing_samples)
         trace = out / f"{name}.csv"
         trace.write_bytes(run.stdout)
-        rows = [{k: float(v) for k, v in row.items()}
-                for row in csv.DictReader(io.StringIO(run.stdout.decode()))]
+        rows = read_trace(run.stdout)
         require(len(rows) == cfg["steps"], "short trace")
         replay = subprocess.run([runner], input=inputs, capture_output=True, check=True)
         require(replay.stdout == run.stdout, "non-deterministic replay: " + name)
         traces[name] = rows
-        results[name] = evaluate(name, case, rows)
+        results[name] = evaluate(name, case, rows, resolution)
         results[name]["sha256"] = hashlib.sha256(run.stdout).hexdigest()
         print("PASS SIL", name, results[name]["timeline"])
     elapsed = time.monotonic() - start
@@ -293,7 +333,7 @@ def main(runner, out):
         for other, trace in traces.items():
             if name != other:
                 try:
-                    evaluate(name, case, trace)
+                    evaluate(name, case, trace, resolution)
                 except ValueError:
                     rejected += 1
                 else:
@@ -314,7 +354,7 @@ def main(runner, out):
         rows = traces[name].copy()
         rows[n] = dict(rows[n], **{key: forged})
         try:
-            evaluate(name, cfg["cases"][name], rows)
+            evaluate(name, cfg["cases"][name], rows, resolution)
         except ValueError:
             continue
         raise ValueError(f"{name}: accepted forged {key} at {n}")
@@ -332,4 +372,9 @@ def main(runner, out):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("runner", type=Path)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--baseline", action="store_true")
+    args = parser.parse_args()
+    main(args.runner.resolve(), args.out.resolve(), args.baseline)

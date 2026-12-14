@@ -11,44 +11,66 @@ add_custom_command(
     VERBATIM
 )
 
-add_library(plant STATIC plant.c model.h)
-target_include_directories(
-    plant
-    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
-    PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
-)
-target_link_libraries(plant PUBLIC control sensing PRIVATE fb_config)
-add_executable(simulator runner.c)
-target_link_libraries(simulator PRIVATE plant)
-
+add_custom_target(sil_model DEPENDS model.h)
 add_test(
     NAME sil.model
     COMMAND "${PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/model.py" --check
 )
-add_executable(loaded_test ../host/control/loaded_test.c)
-target_link_libraries(loaded_test PRIVATE plant)
-add_test(NAME sil.loaded COMMAND loaded_test)
-add_executable(plant_test plant_test.c)
-target_link_libraries(plant_test PRIVATE plant)
-add_test(NAME sil.plant COMMAND plant_test)
+set_tests_properties(sil.model PROPERTIES LABELS sil TIMEOUT 300)
 
-add_test(
-    NAME sil.scenarios
-    COMMAND
-        "${PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/run.py"
-        "$<TARGET_FILE:simulator>" "${CMAKE_BINARY_DIR}/sil/traces"
-)
-add_test(
-    NAME sil.low_speed
-    COMMAND
-        "${PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/../host/low_speed.py"
-        "$<TARGET_FILE:simulator>"
-)
-set_tests_properties(
-    sil.model
-    sil.loaded
-    sil.plant
-    sil.scenarios
-    sil.low_speed
-    PROPERTIES LABELS sil TIMEOUT 300
-)
+foreach(baseline IN ITEMS OFF ON)
+    set(prefix sil)
+    set(traces traces)
+    set(suffix "")
+    set(options "")
+    if(baseline)
+        set(prefix sil.baseline)
+        set(traces baseline-traces)
+        set(suffix _baseline)
+        set(options --baseline)
+    endif()
+
+    add_library(plant${suffix} STATIC plant.c)
+    add_dependencies(plant${suffix} sil_model)
+    if(baseline)
+        target_compile_definitions(plant${suffix} PRIVATE FB_SIL_BASELINE)
+    endif()
+    target_include_directories(
+        plant${suffix}
+        PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
+        PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+    )
+    target_link_libraries(
+        plant${suffix}
+        PUBLIC control sensing
+        PRIVATE fb_config
+    )
+    add_executable(simulator${suffix} runner.c)
+    target_link_libraries(simulator${suffix} PRIVATE plant${suffix})
+    add_executable(loaded_test${suffix} ../host/control/loaded_test.c)
+    target_link_libraries(loaded_test${suffix} PRIVATE plant${suffix})
+    add_test(NAME ${prefix}.loaded COMMAND loaded_test${suffix})
+    add_executable(plant_test${suffix} plant_test.c)
+    target_link_libraries(plant_test${suffix} PRIVATE plant${suffix})
+    add_test(NAME ${prefix}.plant COMMAND plant_test${suffix})
+    add_test(
+        NAME ${prefix}.scenarios
+        COMMAND
+            "${PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/run.py"
+            "$<TARGET_FILE:simulator${suffix}>"
+            "${CMAKE_CURRENT_BINARY_DIR}/${traces}" ${options}
+    )
+    add_test(
+        NAME ${prefix}.low_speed
+        COMMAND
+            "${PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/../host/low_speed.py"
+            "$<TARGET_FILE:simulator${suffix}>" ${options}
+    )
+    set_tests_properties(
+        ${prefix}.loaded
+        ${prefix}.plant
+        ${prefix}.scenarios
+        ${prefix}.low_speed
+        PROPERTIES LABELS sil TIMEOUT 300
+    )
+endforeach()

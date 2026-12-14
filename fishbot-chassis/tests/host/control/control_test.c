@@ -9,6 +9,7 @@
 
 #include "fishbot/control.h"
 #include "fishbot/sensing.h"
+#include "profile.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -332,15 +333,47 @@ static void timing_limits(void) {
     puts("PASS sample span, commit time, counter saturation, half modulus");
 }
 
+/** \brief           Test the generated profile without a synthetic grant. */
+static void product_feedback(void) {
+    const fb_geometry_t* g = &s_board_profile.g;
+    assert(g->type == FB_MECANUM_X && g->track_m == .177 &&
+           g->wheelbase_m == .216 && g->max_mps == .311);
+    assert(!s_board_profile.commissioned && s_board_profile.max_duty == .15);
+    for (unsigned i = 0; i < 4; ++i) {
+        assert(g->meters_per_count[i] == .000076159);
+        for (int sign = -1; sign <= 1; sign += 2) {
+            fb_rig_t r = {.m.session = 42,
+                          .f = {.valid = 15,
+                                .release = 1000000,
+                                .start = 1000100,
+                                .end = 1000200}};
+            fb_control_init(&r.c, &s_board_profile, 0);
+            assert(r.c.planner.width == 3);
+            step(&r);
+            /* At 10 ms, 196 counts fit the 1.5 m/s feedback envelope. */
+            r.f.count[i] += 196 * sign;
+            step(&r);
+            double speed = sign * s_board_profile.encoder_sign[i] * 1.4927164;
+            assert(fabs(r.c.measured[i] - speed) < 1e-12);
+            assert(r.c.state == FB_IDLE && r.c.disabled && !r.c.idle_token &&
+                   !r.writes);
+            r.f.count[i] += 197 * sign;
+            step(&r);
+            assert(r.c.state == FB_FAULT && r.c.reason == FB_BAD_SAMPLE &&
+                   r.c.failed_wheel == i + 1 && r.c.disabled && !r.writes);
+        }
+    }
+    puts("PASS Observe profile and signed 196/197 count boundary");
+}
+
 /** \brief           Isolate quantization, anti-windup and commit rollback. */
 static void proposal(void) {
     fb_rig_t r;
     arm(&r);
     assert(fb_control_retune(&r.c, 1, 0));
-    /* 1/499 rounds down in binary64. Its successor is the first value
-     * whose multiplication by 499 survives the driver's integer cast. */
-    double below = 1. / FB_DUTY_TICKS;
-    double above = nextafter(below, 1.);
+    /* One tick at 1 kHz is 2 us. Even its immediate predecessor is off. */
+    double above = 1. / 500;
+    double below = nextafter(above, 0.);
     assert((unsigned)(below * FB_DUTY_TICKS) == 0);
     assert((unsigned)(above * FB_DUTY_TICKS) == 1);
     for (unsigned i = 0; i < 50; ++i) {
@@ -859,6 +892,7 @@ int main(void) {
     grant_time();
     replay_denied();
     timing_limits();
+    product_feedback();
     proposal();
     stall_budget();
     shutdown_history();

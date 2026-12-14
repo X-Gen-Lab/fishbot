@@ -1,4 +1,4 @@
-"""Check that the drive oracles actually reject two safety regressions."""
+"""Check the drive oracles against safety and PWM regressions."""
 
 import subprocess
 import sys
@@ -46,3 +46,7 @@ if __name__ == "__main__":
     reject("mock_drive", "drive.c", "if (!low(i))\n            ok = false;",
            "if (!low(i)) { record_off_failure(); return false; }",
            "fb_mock.force_calls == 8")
+    reject("mock_drive", "drive.c", "fabs(duty) * FB_DUTY_TICKS",
+           "fabs(duty) * 499", "fb_mock.ticks[i] == 75")
+    reject("mock_drive", "drive.c", "esp_rom_delay_us(2000000u / FB_PWM_HZ);",
+           "(void)0;", "fb_mock.now - before_close == 4000")

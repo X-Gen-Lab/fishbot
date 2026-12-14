@@ -11,7 +11,7 @@ extern "C" {
 
 enum {
     FB_WHEEL_COUNT = 4,
-    FB_DUTY_TICKS = 499,
+    FB_DUTY_TICKS = 500,
     FB_IMU_AGE_US = 50000,
     FB_SONAR_AGE_US = 250000,
     FB_BATTERY_AGE_US = 500000,

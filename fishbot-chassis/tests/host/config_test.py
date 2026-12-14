@@ -4,6 +4,7 @@ if not __debug__:
 
 from copy import deepcopy
 from itertools import combinations
+import math
 from pathlib import Path
 import sys
 import tempfile
@@ -18,6 +19,23 @@ expected = render(source)
 assert render(deepcopy(source)) == expected
 assert ".commissioned = false" in expected["profile.h"]
 assert ".verified = false" in expected["mapping_profile.h"]
+assert ".g = {FB_MECANUM_X," in expected["profile.h"]
+
+# FishROS counts already include both edges on both encoder channels.
+cal = source["calibration"]
+step = math.floor(math.tau * .024 * 1e9 / (45 * 44)) / 1e9
+assert step == .000076159 and cal["meters_per_count"] == [step] * 4
+assert (cal["track_m"], cal["wheelbase_m"]) == (.177, .216)
+control = source["chassis"]["control"]
+assert control["linear_mps"] == control["wheel_mps"] == .311
+arm = (cal["track_m"] + cal["wheelbase_m"]) / 2
+assert control["yaw_radps"] == math.floor(.311 / arm * 1e6) / 1e6
+assert control["accel_mps2"] == control["decel_mps2"] == 2.5
+assert control["jerk_mps3"] == 170
+assert (control["kp"], control["ki"], control["max_duty"]) == (.6, 1.5, .15)
+assert control["max_feedback_mps"] == 1.5
+board = source["board"]
+assert board["pwm_clock_hz"] == 500 * board["pwm_hz"] == 500000
 
 
 def reject(doc):
@@ -31,17 +49,26 @@ def reject(doc):
 for field, value in [
     ("chassis.mode", "fixture"), ("chassis.mode", "chassis"),
     ("chassis.mode", "sil"), ("chassis.schema", 2),
+    ("chassis.chassis", "differential"), ("chassis.chassis", "mecanum_o"),
     ("chassis.period_us", 10001), ("chassis.commissioned", True),
     ("chassis.control.max_duty", 1.01), ("chassis.control.ki", False),
+    ("chassis.control.max_duty", .151),
     ("chassis.control.kp", 0), ("chassis.control.jerk_mps3", .1),
     ("chassis.control.max_feedback_mps", .12),
+    ("chassis.control.linear_mps", .312), ("chassis.control.wheel_mps", .312),
+    ("chassis.control.yaw_radps", 1.582698),
     ("calibration.meters_per_count", [.001] * 3), ("calibration.track_m", 0),
+    ("calibration.track_m", .36), ("calibration.track_m", .176),
+    ("calibration.track_m", .216), ("calibration.wheelbase_m", .177),
+    ("calibration.meters_per_count", [.000103133] * 4),
+    ("calibration.meters_per_count", [step] * 3 + [step / 4]),
     ("calibration.imu_vertical_axis", 3), ("calibration.drive_ratio", 1),
     ("calibration.wheel_positions", ["FL", "FR", "RL", "RR"]),
     ("calibration.commissioned", True), ("calibration.commissioned", 0),
     ("calibration.encoder_sign", [1] * 4), ("board.led_pin", 0),
     ("board.flash_bytes", 8388608), ("board.i2c_hz", 400000),
     ("board.pwm_clock_hz", 20000000), ("board.sda_pin", 26),
+    ("board.pwm_hz", 20000), ("board.pwm_clock_hz", 10000000),
     ("chassis.simulation", {}), ("chassis.control", None),
 ]:
     doc = deepcopy(source)

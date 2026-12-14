@@ -40,6 +40,6 @@
   "led_pin": 48,
   "uart_tx": 43,
   "uart_rx": 44,
-  "pwm_clock_hz": 10000000,
-  "pwm_hz": 20000
+  "pwm_clock_hz": 500000,
+  "pwm_hz": 1000
 }

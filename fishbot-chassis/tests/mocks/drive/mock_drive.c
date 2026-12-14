@@ -171,22 +171,30 @@ static void signed_pwm(void) {
     inject(0, 0);
     assert(fb_drive_open());
     for (unsigned i = 0; i < 4; ++i) {
-        assert(fb_drive_write(NULL, i, .2) && fb_mock.ticks[i] == 99);
+        assert(fb_drive_write(NULL, i, .15) && fb_mock.ticks[i] == 75);
+        assert(fb_drive_write(NULL, i, .2) && fb_mock.ticks[i] == 100);
         assert(fb_mock.enabled_outputs == (1u << (2 * i)));
         assert(fb_drive_write(NULL, i, 0) && !fb_mock.enabled_outputs);
-        assert(fb_drive_write(NULL, i, -.5) && fb_mock.ticks[i] == 249);
+        assert(fb_drive_write(NULL, i, -.5) && fb_mock.ticks[i] == 250);
         assert(fb_mock.enabled_outputs == (2u << (2 * i)));
-        assert(fb_drive_faults().applied_ticks[i] == -249);
-        assert(fb_drive_write(NULL, i, 1. / 499) && !fb_mock.enabled_outputs);
-        assert(fb_drive_write(NULL, i, nextafter(1. / 499, 1.)));
+        assert(fb_drive_faults().applied_ticks[i] == -250);
+        assert(fb_drive_write(NULL, i, -1) && fb_mock.ticks[i] == 500);
+        assert(fb_drive_faults().applied_ticks[i] == -500);
+        assert(fb_drive_write(NULL, i, nextafter(1. / 500, 0.)) &&
+               !fb_mock.enabled_outputs);
+        assert(fb_drive_write(NULL, i, 1. / 500));
         assert(fb_mock.ticks[i] == 1 &&
                fb_drive_faults().applied_ticks[i] == 1);
-        assert(fb_drive_write(NULL, i, 1) && fb_mock.ticks[i] == 499);
-        assert(fb_drive_off(NULL));
+        assert(fb_drive_write(NULL, i, nextafter(1., 0.)) &&
+               fb_mock.ticks[i] == 499);
+        assert(fb_drive_write(NULL, i, 1) && fb_mock.ticks[i] == 500);
+        int64_t before = fb_mock.now;
+        assert(fb_drive_off(NULL) && fb_mock.now == before);
     }
     assert(fb_drive_write(NULL, 1, .4));
     assert(!fb_drive_write(NULL, 1, -.2) && !fb_mock.enabled_outputs);
-    assert(fb_drive_close());
+    int64_t before_close = fb_mock.now;
+    assert(fb_drive_close() && fb_mock.now - before_close == 4000);
     const double bad[] = {NAN, INFINITY, -INFINITY, 1.001, -1.001};
     for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
         assert(fb_drive_open() && !fb_drive_write(NULL, 0, bad[i]));

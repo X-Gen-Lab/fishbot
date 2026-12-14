@@ -144,11 +144,32 @@ static void invalid_step(void) {
     assert(!fb_plan_step(&p, &g, &l, cmd, target));
 }
 
+/** \brief           Compare upstream base and manual limits on the same X. */
+static void x_rotation(void) {
+    const fb_limits_t limits[] = {{.18, 1, .8, .8, 8},
+                                  {.311, 1.582697, 2.5, 2.5, 170}};
+    const double yaw[] = {.18 / .1965, 1.582697};
+    for (unsigned i = 0; i < 2; ++i) {
+        fb_geometry_t g = {.type = FB_MECANUM_X,
+                           .track_m = .177,
+                           .wheelbase_m = .216,
+                           .max_mps = limits[i].linear_mps};
+        fb_planner_t p;
+        double w[4];
+        assert(fb_plan_init(&p, &limits[i]) && p.width == (i ? 3 : 20));
+        for (unsigned n = 0; n < 60; ++n)
+            assert(fb_plan_step(&p, &g, &limits[i], (fb_planar_t){0, 0, 2}, w));
+        assert(w[0] == -w[1] && w[0] == w[2] && w[1] == w[3]);
+        assert(fabs(w[1] / .1965 - yaw[i]) < 1e-12);
+    }
+}
+
 /** \brief           Verify both physical wheel layouts. */
 int main(void) {
     invalid_step();
     boundaries();
     reversal();
+    x_rotation();
     properties(FB_DIFFERENTIAL);
     properties(FB_MECANUM_X);
     puts("PASS 40200 synchronized trajectory steps and finite stop");

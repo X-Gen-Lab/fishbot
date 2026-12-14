@@ -26,9 +26,9 @@
 #error Insufficient PWM or quadrature resources, or unsupported PCNT width
 #endif
 
-enum { FB_PWM_PERIOD = FB_DUTY_TICKS + 1, FB_LIMIT = 30000 };
+enum { FB_PWM_PERIOD = FB_DUTY_TICKS, FB_LIMIT = 30000 };
 typedef char fb_pwm_check_t[(FB_PWM_CLOCK_HZ == FB_PWM_PERIOD * FB_PWM_HZ &&
-                             FB_PWM_HZ == 20000)
+                             FB_PWM_HZ == 1000)
                                 ? 1
                                 : -1];
 
@@ -119,6 +119,7 @@ bool fb_drive_off(void* ctx) {
  */
 static bool apply(unsigned i, double duty) {
     fb_motor_t* motor = &s_motors[i];
+    /* UP counts 0..499. Compare 500 has no falling edge at full scale. */
     unsigned ticks = (unsigned)(fabs(duty) * FB_DUTY_TICKS);
     if (!ticks) {
         if (low(i))
@@ -318,7 +319,7 @@ static bool unwind(void) {
                 mcpwm_timer_start_stop(group->timer, MCPWM_TIMER_STOP_EMPTY));
             /* Stop takes effect at timer empty. Allow two periods, only
              * during startup rollback, never in the control task. */
-            esp_rom_delay_us(100);
+            esp_rom_delay_us(2000000u / FB_PWM_HZ);
             group->running = false;
         }
         if (group->enabled) {

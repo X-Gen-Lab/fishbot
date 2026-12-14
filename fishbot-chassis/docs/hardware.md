@@ -1,7 +1,7 @@
 # FishBot 四驱 V2 板卡与执行边界
 
-本固件仅供 Observe，`commissioned=false`。本次没有连接设备。下文的接线和历史记录来自
-[参考提交的 pinmap](https://github.com/X-Gen-Lab/xplat-fishbot/blob/b6416b1a1cb537f61f55559f75ddf5575ded9590/boards/fishbot_4wd_v2/pinmap.json)
+本固件仅供 Observe，`commissioned=false`。本次没有连接设备。下文的接线来自
+[上游 pinmap](https://github.com/X-Gen-Lab/xplat-fishbot/blob/71c2148ec2cdcb059846a2f64bdff229a43ab7e3/boards/fishbot_4wd_v2/pinmap.json)
 与[板图](hardware/fishbot-4wd-v2.jpg)。编译使用 [board.json](../config/board.json)。
 
 ![FishBot 4WD V2 接口方位](hardware/fishbot-4wd-v2.jpg)
@@ -80,17 +80,20 @@ MCPWM Operator、Comparator 和两个 Generator，共 30 个驱动句柄。
 计数。控制移交后，CPU1 是 Drive 的唯一调用者。
 
 启动失败时先尝试全部关断，再按逆序停止并清理。停表命令在计数归零时生效，
-回收阶段留出两个 PWM 周期。删除 Generator 后立即恢复 GPIO 低电平输出。
+回收时每个运行中的计时器等待两个 PWM 周期（2000 µs），正常关断不等待停表。
+删除 Generator 后立即恢复 GPIO 低电平输出。
 清理失败时保留未释放句柄、必要状态和插座所有权，阻止重复初始化。只有
 Drive 成功归还插座且 CPU0 未接管设备时，启动线程才能释放 Board。
 
 ### PWM 与关断证据
 
-M1/M2 和 M3/M4 分别使用一个计时器，时钟 10 MHz，递增周期 500 ticks，
-频率 20 kHz。比较值按历史合同取 `floor(abs(duty) * 499)`。有效值为
-1–499，比较值在下一次计数归零时装载。零值双路强制低电平。非零请求
-先压低另一侧，写比较值，再解除目标侧持续强制。禁止直接切换方向。
-静止时间和换向许可由 Control 判定。
+M1/M2 和 M3/M4 各共用一个 MCPWM 计时器。按[上游独立 Mobile 固件](migration.md)
+配置 500 kHz 计数时钟，向上计数，每周期 500 格，载波 1 kHz。
+比较值取 `floor(abs(duty) * 500)`，在计数归零时装载。
+零值双路强制低电平。非零请求先压低另一侧，写比较值，再解除目标侧持续强制。
+计数器遍历 0 至 499，比较值为 500 时整周期保持高电平。
+100% 仅是底层接口的边界值，控制器占空比上限 0.15 对应 75 格。
+禁止直接切换方向。静止时间和换向许可由 Control 判定。
 
 产品固定链接 [observe.c](../components/drive/observe.c)，在量化前拒绝
 所有非零请求。只有主机 Mock 能在模拟 SDK 上测试有符号 PWM。
@@ -106,6 +109,7 @@ M1/M2 和 M3/M4 分别使用一个计时器，时钟 10 MHz，递增周期 500 t
 ### 正交计数及回绕
 
 每口按 E1、E2 原始顺序记录 AB 两相的双边沿，一个完整正交周期对应四个计数。
+名义每轮转 1980 计数已包含双相双边沿，换算距离时不再乘四。见[刻度依据](control.md)。
 滤波阈值为 1000 ns，上下限为 ±30000，两个限值都注册为监视点。
 [v6.1.1 的 PCNT 实现](https://github.com/espressif/esp-idf/blob/051e4c4eb20346e043cdd47bc388fde75ff8af63/components/esp_driver_pcnt/src/pulse_cnt.c)
 中，中断服务累加及读取补偿都用有符号 `int`。为保证长时间运行时的行为，
@@ -123,10 +127,11 @@ Drive 将结果按 C99 规则转换到模 2³² 的无符号计数，单路读�
 [判定器负例](../tests/mocks/drive/negative.py) 仅在测试构建目录的临时副本
 放开非零请求或让全关在首次失败时提前返回。两项均须触发预期断言。
 
-以下均为[原工程的历史观测](https://github.com/X-Gen-Lab/xplat-fishbot/blob/b6416b1a1cb537f61f55559f75ddf5575ded9590/docs/verification.md)，本版本未实测。
+以下均为[上游历史观测](https://github.com/X-Gen-Lab/xplat-fishbot/blob/71c2148ec2cdcb059846a2f64bdff229a43ab7e3/docs/verification.md#L71-L78)，本版本未实测。
 
-- M2 曾出现 GPIO15 有边沿、四路计数增量为零、目视未起转。驱动输出、
-  电流、接插件与负载均缺少独立证据，根因未定。
+- M2 曾出现 GPIO15 有边沿、四路计数增量为零、目视未起转。
+  2026-12-13 的独立悬空复验中四路依次转动，M2 未复现旧症状。
+  驱动输出、电流、接插件与负载均缺少独立证据，根因未定。
 - 历史手转记录缺少独立事件标记。插座轮位、方向、机械倍率、几何参数、
   IMU 轴向及零偏均待签收。
 - 距挡板约 30 cm 时，最后 12 次测量均为 75 mm。保留原始偏差，未增加

@@ -84,7 +84,7 @@ int64_t esp_timer_get_time(void) {
 }
 
 void esp_rom_delay_us(unsigned us) {
-    assert(us == 100);
+    assert(us == 2000 && !fb_mock.enabled_outputs);
     fb_mock.now += us;
 }
 
@@ -195,7 +195,7 @@ int pcnt_unit_get_count(fb_resource_t h, int* count) {
 
 int mcpwm_new_timer(const mcpwm_timer_config_t* cfg, fb_resource_t* out) {
     assert(s_owned[FB_TIMER] < 2 && cfg->group_id == (int)s_owned[FB_TIMER]);
-    assert(cfg->period_ticks == 500 && cfg->resolution_hz == 10000000);
+    assert(cfg->period_ticks == 500 && cfg->resolution_hz == 500000);
     assert(cfg->count_mode == MCPWM_TIMER_COUNT_MODE_UP &&
            cfg->clk_src == MCPWM_TIMER_CLK_SRC_DEFAULT);
     return allocate(FB_TIMER, out);
@@ -230,7 +230,7 @@ int mcpwm_new_comparator(fb_resource_t op, const mcpwm_comparator_config_t* cfg,
 
 int mcpwm_comparator_set_compare_value(fb_resource_t h, unsigned ticks) {
     check(h, FB_CMP);
-    assert(ticks > 0 && ticks < 500);
+    assert(ticks > 0 && ticks <= 500);
     if (fail())
         return 1;
     fb_mock.ticks[h->index] = (int)ticks;

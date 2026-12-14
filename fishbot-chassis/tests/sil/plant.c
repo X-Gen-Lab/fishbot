@@ -9,7 +9,9 @@
 
 #include "plant.h"
 #include "model.h"
+#ifndef FB_SIL_BASELINE
 #include "profile.h"
+#endif
 #include <math.h>
 #include <string.h>
 
@@ -59,7 +61,25 @@ void fb_plant_init(fb_plant_t* p, bool mecanum, uint32_t seed) {
     p->cost_us = 15;
     memcpy(p->tau, s_model_tau, sizeof p->tau);
     /* No board handles or access to a physical commissioning record. */
+#ifdef FB_SIL_BASELINE
+    /* Frozen d92be07 inputs. Both suites use the production controller. */
+    fb_calibration_t model = {
+        .g = {FB_DIFFERENTIAL,
+              .36,
+              .216,
+              .18,
+              {.000103133, .000103133, .000103133, .000103133}},
+        .limits = {.18, 1, .8, .8, 8},
+        .motor_sign = {-1, 1, -1, 1},
+        .encoder_sign = {1, -1, 1, -1},
+        .kp = .6,
+        .ki = 1.5,
+        .max_duty = .15,
+        .max_feedback_mps = 1.5,
+    };
+#else
     fb_calibration_t model = s_board_profile;
+#endif
     model.commissioned = true;
     model.channel_mask = 15;
     model.imu_axis = 3;

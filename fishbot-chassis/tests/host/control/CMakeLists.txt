@@ -1,5 +1,5 @@
 add_executable(control_test control_test.c)
-target_link_libraries(control_test PRIVATE control sensing)
+target_link_libraries(control_test PRIVATE control sensing fb_config)
 add_executable(estimate_test estimate_test.c)
 target_link_libraries(estimate_test PRIVATE control)
 add_executable(virtual_time_test virtual_time_test.cpp)

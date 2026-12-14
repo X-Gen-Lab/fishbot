@@ -100,10 +100,10 @@
       "maximum": 48
     },
     "pwm_clock_hz": {
-      "const": 10000000
+      "const": 500000
     },
     "pwm_hz": {
-      "const": 20000
+      "const": 1000
     }
   }
 }
