@@ -53,6 +53,14 @@ typedef struct {
     bool (*write)(void*, unsigned wheel, double signed_duty);
     bool (*off)(void*);
 } fb_actuator_t;
+/** \brief Per-wheel crawl history. Reset together on off or direction change.
+ */
+typedef struct {
+    uint32_t gap_us;   /* since a new net count in demand direction */
+    uint32_t prior_us; /* interval before a single tentative edge */
+    uint32_t back;     /* counts below last high-water mark */
+} fb_crawl_t;
+
 typedef struct {
     fb_estimate_t estimate;
     fb_calibration_t cfg;
@@ -77,10 +85,8 @@ typedef struct {
     int direction[4];
     uint32_t quiet_us[4], reversing_us[4];
     uint32_t launch_us[4];
-    uint32_t crawl_gap_us[4];   /* since a new net count in demand direction */
-    uint32_t crawl_prior_us[4]; /* interval before a single tentative edge */
-    uint32_t crawl_back[4];     /* counts below last high-water mark */
-    int32_t launch_counts[4];   /* signed net progress, saturates at 3 edges */
+    fb_crawl_t crawl[4];
+    int32_t launch_counts[4]; /* signed net progress, saturates at 3 edges */
     unsigned failed_wheel, write_mask;
     double measured[4], integral[4], duty[4];
     fb_planar_t pose, twist, cmd;

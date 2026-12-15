@@ -401,7 +401,10 @@ void vTaskDelay(unsigned ms) {
     fb_test_unlocked();
     if (!s_in_worker) {
         fb_test_diagnostic_context();
-        assert(ms == 10 || (fail("slow-uart") && ms > 0 && ms < 10));
+        if ((uint64_t)esp_timer_get_time() == s_diag_start)
+            assert(ms == 5);
+        else
+            assert(ms == 10 || (fail("slow-uart") && ms > 0 && ms < 10));
         if (s_stream)
             fb_test_block(ms * 1000);
         else
@@ -796,6 +799,11 @@ static void run(fb_task_t task) {
 
 static void diagnostics(void) {
     s_in_diag = true;
+    /* Late CPU0 startup plus the first 5 ms delay puts the stale
+     * scenario exactly on a 50 ms slot and the 150 ms expiry edge.
+     * The control worker continues to run throughout this delay. */
+    if (s_stream && fail("stale"))
+        fb_test_block(45000);
     s_diag_start = s_now;
     run(s_diag);
     s_in_diag = false;

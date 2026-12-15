@@ -134,7 +134,10 @@ void fb_chassis_diagnostics(TaskHandle_t worker, TaskHandle_t service,
     s_identity.mode = serial_ready && worker && service;
     static const uint8_t s_slots[] = {0,  2,  6,  7,  11, 12,
                                       13, 14, 15, 16, 17, 19};
-    uint64_t next = esp_timer_get_time();
+    /* The worker starts just before diagnostics. Stagger the first slot
+     * by half a control period to reduce overlap with encoder capture.
+     * No synchronization with the worker is required or assumed. */
+    uint64_t next = esp_timer_get_time() + FB_PERIOD_US / 2;
     uint64_t second = next;
     unsigned index = 0;
     for (;;) {

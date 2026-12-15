@@ -471,23 +471,23 @@ static void local_crawl_backlash(void) {
             send(&r, sign * .001);
             step(&r);
             assert(r.c.state == FB_RUN && r.writes == 4);
-            assert(r.c.crawl_gap_us[0] == n * FB_PERIOD_US);
-            assert(r.c.crawl_back[0] == n % 2);
+            assert(r.c.crawl[0].gap_us == n * FB_PERIOD_US);
+            assert(r.c.crawl[0].back == n % 2);
         }
         assert(fabs(r.requested[0]) == r.c.cfg.serial_start_duty);
-        assert(r.c.crawl_gap_us[1] == 6 * FB_PERIOD_US);
+        assert(r.c.crawl[1].gap_us == 6 * FB_PERIOD_US);
         r.f.count[0] += sign * r.c.cfg.encoder_sign[0];
         send(&r, sign * .001);
         step(&r);
-        assert(!r.c.crawl_gap_us[0] && !r.c.crawl_back[0]);
+        assert(!r.c.crawl[0].gap_us && !r.c.crawl[0].back);
         assert(fabs(r.requested[0]) < r.c.cfg.serial_start_duty);
         for (unsigned n = 0; n < 3; ++n) {
             int edge = n % 2 ? 1 : -1;
             r.f.count[0] += edge * sign * r.c.cfg.encoder_sign[0];
             send(&r, sign * .001);
             step(&r);
-            assert(r.c.crawl_gap_us[0] == (24 + n) * FB_PERIOD_US);
-            assert(!r.c.crawl_prior_us[0]);
+            assert(r.c.crawl[0].gap_us == (24 + n) * FB_PERIOD_US);
+            assert(!r.c.crawl[0].prior_us);
         }
     }
     puts("PASS crawl net progress across backlash and counter wrap");
@@ -509,9 +509,9 @@ static void local_trim(void) {
         double before = fabs(r.requested[0]);
         double bias = sign * r.c.integral[0];
         assert(bias > 0 && before <= r.c.cfg.serial_start_duty);
-        assert(r.c.crawl_gap_us[0] == 11 * FB_PERIOD_US);
+        assert(r.c.crawl[0].gap_us == 11 * FB_PERIOD_US);
         for (unsigned i = 1; i < 4; ++i) {
-            assert(!r.c.crawl_gap_us[i]);
+            assert(!r.c.crawl[i].gap_us);
             assert(before > fabs(r.requested[i]));
             assert(sign * r.c.integral[i] < 0);
         }
@@ -519,7 +519,7 @@ static void local_trim(void) {
         send(&r, sign * .005);
         step(&r);
         assert(fabs(r.requested[0]) < before && sign * r.c.integral[0] < bias);
-        assert(!r.c.crawl_gap_us[0]);
+        assert(!r.c.crawl[0].gap_us);
 
         /* One late edge postpones just that wheel's reverse. */
         bool reversed = false, waited = false;
@@ -548,7 +548,7 @@ static void local_trim(void) {
         step(&r);
         assert(r.c.state == FB_STOP && !r.writes && r.c.disabled);
         for (unsigned i = 0; i < 4; ++i)
-            assert(!r.c.crawl_gap_us[i]);
+            assert(!r.c.crawl[i].gap_us);
         wait_steps(&r, 12);
         assert(r.c.state == FB_IDLE && !r.c.arm_epoch);
         r.m.enable = make(&r, r.c.idle_token, 0);

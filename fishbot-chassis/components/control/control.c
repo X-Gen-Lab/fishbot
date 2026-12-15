@@ -155,21 +155,20 @@ static unsigned channel(unsigned mask) {
  *  If a single new count bounces back, restore the preceding wait once.
  *  Keep this history separate from the confirmed high-duty fault timer.
  */
-static void crawl_edge(fb_controller_t* c, unsigned i, int64_t forward,
-                       uint32_t dt) {
-    int64_t back = (int64_t)c->crawl_back[i] - forward;
-    uint32_t elapsed = c->crawl_gap_us[i] + dt;
+static void crawl_edge(fb_crawl_t* wheel, int64_t forward, uint32_t dt) {
+    int64_t back = (int64_t)wheel->back - forward;
+    uint32_t elapsed = wheel->gap_us + dt;
     if (back < 0) {
-        c->crawl_prior_us[i] = back == -1 ? elapsed : 0;
+        wheel->prior_us = back == -1 ? elapsed : 0;
         elapsed = 0;
     } else if (back > 0) {
-        elapsed += c->crawl_prior_us[i];
-        c->crawl_prior_us[i] = 0;
+        elapsed += wheel->prior_us;
+        wheel->prior_us = 0;
     }
-    c->crawl_gap_us[i] = elapsed > 500000 ? 500000 : elapsed;
-    c->crawl_back[i] = back <= 0           ? 0
-                       : back > UINT32_MAX ? UINT32_MAX
-                                           : (uint32_t)back;
+    wheel->gap_us = elapsed > 500000 ? 500000 : elapsed;
+    wheel->back = back <= 0           ? 0
+                  : back > UINT32_MAX ? UINT32_MAX
+                                      : (uint32_t)back;
 }
 
 /** \brief           Unwrap modulo counters before converting to SI units. */
@@ -209,7 +208,7 @@ static bool observe(fb_controller_t* c, const fb_feedback_t* s, uint32_t dt) {
     if (c->local_control && c->state == FB_RUN) {
         for (unsigned i = 0; i < 4; ++i) {
             int64_t forward = (int64_t)c->direction[i] * delta[i];
-            crawl_edge(c, i, forward, dt);
+            crawl_edge(&c->crawl[i], forward, dt);
             if (c->launch_counts[i] >= 3)
                 continue;
             int64_t n = c->launch_counts[i] + forward;
@@ -458,7 +457,7 @@ static double launch(fb_controller_t* c, unsigned i, uint32_t dt, int sign,
  */
 static double crawl_bias(const fb_controller_t* c, unsigned i, double target,
                          double mag) {
-    double age = c->crawl_gap_us[i] * 1e-6;
+    double age = c->crawl[i].gap_us * 1e-6;
     double speed = fabs(target);
     double step = c->cfg.g.meters_per_count[i];
     if (age <= .04 || age * speed <= step)
@@ -509,9 +508,7 @@ static bool compute(fb_controller_t* c, uint32_t dt, uint64_t now,
             (c->target[i] * sign <= 0 || c->direction[i] != sign)) {
             c->launch_us[i] = 0;
             c->launch_counts[i] = 0;
-            c->crawl_gap_us[i] = 0;
-            c->crawl_prior_us[i] = 0;
-            c->crawl_back[i] = 0;
+            c->crawl[i] = (fb_crawl_t){0};
         }
         if (!(g->channel_mask & (1u << i)) || !sign) {
             c->reversing_us[i] = 0;
@@ -560,9 +557,7 @@ static bool compute(fb_controller_t* c, uint32_t dt, uint64_t now,
             c->launch_us[i] = 200000;
             continue;
         }
-        c->crawl_gap_us[i] = 0;
-        c->crawl_prior_us[i] = 0;
-        c->crawl_back[i] = 0;
+        c->crawl[i] = (fb_crawl_t){0};
         double request = fmax(-limit, fmin(limit, p + integral[i]));
         duty[i] = g->motor_sign[i] * launch(c, i, dt, sign, request);
         /* A speed overshoot can reduce torque to zero, never reverse the
@@ -751,9 +746,7 @@ measured:
 
 void fb_control_off(fb_controller_t* c, const fb_actuator_t* a) {
     memset(c->launch_us, 0, sizeof c->launch_us);
-    memset(c->crawl_gap_us, 0, sizeof c->crawl_gap_us);
-    memset(c->crawl_prior_us, 0, sizeof c->crawl_prior_us);
-    memset(c->crawl_back, 0, sizeof c->crawl_back);
+    memset(c->crawl, 0, sizeof c->crawl);
     memset(c->launch_counts, 0, sizeof c->launch_counts);
     memset(c->integral, 0, sizeof c->integral);
     memset(c->duty, 0, sizeof c->duty);
