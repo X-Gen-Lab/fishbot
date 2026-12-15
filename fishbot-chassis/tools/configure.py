@@ -52,6 +52,10 @@ def validate(inputs):
             or any(v is not None for v in cal["wheel_positions"])):
         raise ValueError("invalid serial profile or unverified calibration")
     u = cfg["control"]
+    if not all(math.isfinite(v) for v in u.values()):
+        raise ValueError("non-finite control parameter")
+    if u["serial_start_duty"] < u["serial_friction_duty"]:
+        raise ValueError("serial starting duty below friction compensation")
     if u["max_feedback_mps"] <= u["wheel_mps"]:
         raise ValueError("invalid feedback envelope")
     rate = min(u["accel_mps2"], u["decel_mps2"])
@@ -96,6 +100,9 @@ static const fb_calibration_t s_board_profile = {{
     .motor_sign = {vector(cal['motor_sign'])},
     .encoder_sign = {vector(cal['encoder_sign'])},
     .kp = {u['kp']}, .ki = {u['ki']},
+    .serial_friction_duty = {u['serial_friction_duty']},
+    .serial_speed_gain = {u['serial_speed_gain']},
+    .serial_start_duty = {u['serial_start_duty']},
     .max_duty = {u['max_duty']}, .max_feedback_mps = {u['max_feedback_mps']},
     .channel_mask = 15, .commissioned = false
 }};

@@ -357,6 +357,39 @@ dd { font-size: 14px; text-align: right; overflow-wrap: anywhere }
 #faults { grid-area: faults }
 #faults dl { margin-top: 10px }
 #faults dl div + div { border-top: 1px solid #edf1ef }
+#driveReport {
+    margin-top: 12px;
+    background: white;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    font-size: 13px;
+    overflow: hidden;
+}
+#driveReport.incident { margin: 0 0 12px; border-color: #efb674 }
+#driveSummary, #driveIncident {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    padding: 11px 17px;
+    gap: 10px 22px;
+}
+#driveIncident { color: #7c3107; background: #fff6eb }
+#driveIncident strong { font-size: 15px }
+#driveIncident p, #lastTarget { margin-top: 3px }
+#lastTarget, #drivePeaks { color: var(--sub) }
+#drivePeaks {
+    flex: 1 0 min(100%, 540px);
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px 4px;
+}
+#drivePeaks > div { border-left: 3px solid var(--wheel); padding-left: 10px }
+#drivePeaks b { display: block; font: 600 14px var(--mono); color: var(--ink) }
+@media(max-width: 630px) {
+    #drivePeaks { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+    #recover { width: 100% }
+}
 footer { flex-wrap: wrap; padding: 14px 0 24px; font-size: 12px; color: var(--sub); gap: 5px 18px }
 footer b { font-weight: 400; color: #203d3d; overflow-wrap: anywhere }
 footer span:last-child { margin-left: auto }

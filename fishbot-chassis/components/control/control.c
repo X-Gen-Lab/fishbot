@@ -37,7 +37,10 @@ static bool configured(const fb_calibration_t* g) {
         !fb_motion_targets(&g->g, (fb_planar_t){0}, 0, 0, 1, speeds) ||
         !(g->kp > 0 && g->kp < 100 && g->ki >= 0 && g->ki < 1000 &&
           g->max_duty > 0 && g->max_duty <= 1 && g->deadband >= 0 &&
-          g->deadband < g->max_duty &&
+          g->deadband < g->max_duty && g->serial_friction_duty >= 0 &&
+          g->serial_friction_duty <= g->serial_start_duty &&
+          g->serial_start_duty <= 1 && g->serial_speed_gain >= 0 &&
+          g->serial_speed_gain < 100 &&
           ((g->min_gain_mps == 0 && g->min_tau_s == 0 && g->max_tau_s == 0) ||
            (g->min_gain_mps > 0 && isfinite(g->min_gain_mps) &&
             g->min_tau_s > 0 && g->min_tau_s <= g->max_tau_s &&
@@ -174,6 +177,17 @@ static bool observe(fb_controller_t* c, const fb_feedback_t* s, uint32_t dt) {
     }
     if (!fb_estimate_step(c, s, delta, dt))
         return false;
+    if (c->local_control && c->state == FB_RUN) {
+        for (unsigned i = 0; i < 4; ++i) {
+            if (c->launch_counts[i] >= 3)
+                continue;
+            int64_t n =
+                c->launch_counts[i] + (int64_t)c->direction[i] * delta[i];
+            c->launch_counts[i] = n >= 3          ? 3
+                                  : n < INT32_MIN ? INT32_MIN
+                                                  : (int32_t)n;
+        }
+    }
     if (!quiet)
         c->quiet_since = 0;
     else if (!c->quiet_since)
@@ -266,6 +280,14 @@ static void supervise(fb_controller_t* c, const fb_mailbox_t* m, uint64_t now) {
     }
 }
 
+/** \brief Signed friction and velocity request, excluding the PI correction. */
+static double feedforward(const fb_controller_t* c, double target) {
+    if (!c->local_control || !target)
+        return 0;
+    return copysign(c->cfg.serial_friction_duty, target) +
+           target * c->cfg.serial_speed_gain;
+}
+
 bool fb_control_retune(fb_controller_t* c, double kp, double ki) {
     if (c->state == FB_FAULT || !(kp > 0 && kp < 100 && ki >= 0 && ki < 1000))
         return false;
@@ -276,6 +298,7 @@ bool fb_control_retune(fb_controller_t* c, double kp, double ki) {
         if (c->state == FB_RUN && (c->cfg.channel_mask & (1u << i)) &&
             c->target[i] != 0 && !c->reversing_us[i]) {
             next[i] = c->duty[i] * c->cfg.motor_sign[i] -
+                      feedforward(c, c->target[i]) -
                       kp * (c->target[i] - c->measured[i]);
             if (!(fabs(next[i]) <= c->cfg.max_duty))
                 return false;
@@ -335,6 +358,28 @@ static void progress(fb_controller_t* c, int i, uint64_t now) {
     }
 }
 
+/** \brief Ramp through breakaway only until net travel proves a start.
+ *  Never relaunch a running wheel on lost feedback. The no-progress budget
+ *  still includes all effective drive, including the ramp itself.
+ */
+static double launch(fb_controller_t* c, unsigned i, uint32_t dt, int sign,
+                     double request) {
+    const fb_calibration_t* g = &c->cfg;
+    if (!c->local_control || !g->serial_start_duty)
+        return request;
+    if (c->target[i] * sign <= 0 || c->direction[i] != sign) {
+        c->launch_us[i] = 0;
+        c->launch_counts[i] = 0;
+    }
+    if (c->launch_counts[i] >= 3 || c->launch_us[i] >= 200000)
+        return request;
+    c->launch_us[i] += dt;
+    if (request * sign <= 0)
+        return request;
+    double ramp = fmin(1., c->launch_us[i] * 1e-5);
+    return sign * fmin(g->max_duty, ramp * g->serial_start_duty);
+}
+
 /** \brief           Stage PI state until every channel commits. */
 static bool compute(fb_controller_t* c, uint32_t dt, uint64_t now,
                     double target[4], double integral[4], double duty[4]) {
@@ -363,7 +408,7 @@ static bool compute(fb_controller_t* c, uint32_t dt, uint64_t now,
         }
         c->reversing_us[i] = 0;
         double e = target[i] - c->measured[i];
-        double p = g->kp * e;
+        double p = feedforward(c, target[i]) + g->kp * e;
         double next = c->integral[i] + g->ki * e * (dt * 1e-6);
         if (!isfinite(p + next)) {
             halt(c, FB_BAD_MATH, now, true);
@@ -373,7 +418,8 @@ static bool compute(fb_controller_t* c, uint32_t dt, uint64_t now,
         if ((p + next > limit && e > 0) || (p + next < -limit && e < 0))
             next = c->integral[i];
         integral[i] = fmax(-limit, fmin(limit, next));
-        duty[i] = g->motor_sign[i] * fmax(-limit, fmin(limit, p + integral[i]));
+        double request = fmax(-limit, fmin(limit, p + integral[i]));
+        duty[i] = g->motor_sign[i] * launch(c, i, dt, sign, request);
         /* A speed overshoot can reduce torque to zero, never reverse the
          * bridge. */
         if (duty[i] * g->motor_sign[i] * sign < 0) {
@@ -556,6 +602,8 @@ measured:
 }
 
 void fb_control_off(fb_controller_t* c, const fb_actuator_t* a) {
+    memset(c->launch_us, 0, sizeof c->launch_us);
+    memset(c->launch_counts, 0, sizeof c->launch_counts);
     memset(c->integral, 0, sizeof c->integral);
     memset(c->duty, 0, sizeof c->duty);
     memset(c->stall_us, 0, sizeof c->stall_us);

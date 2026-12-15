@@ -16,9 +16,9 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from tools.station import link, server
+from tools.station import link, recovery, server
 from tools.station.server import Server
-from tools.telemetry.protocol import Decoder
+from tools.telemetry.protocol import Decoder, PAYLOADS
 
 
 BOOT = 0x89123456789ABCDE
@@ -27,7 +27,7 @@ VECTOR = bytes.fromhex(
 
 
 def frame(n, state=1, *, mode=1, boot=BOOT, seq=None, permitted=True,
-          cycle=None):
+          cycle=None, stalled=False):
     if not n:
         kind = 1
         payload = struct.pack("<16s40s64s12s24s12sIBB", b"x" * 16, b"a" * 40,
@@ -47,11 +47,26 @@ def frame(n, state=1, *, mode=1, boot=BOOT, seq=None, permitted=True,
         if state == 3:
             struct.pack_into("<B", payload, 92, 15)
             struct.pack_into("<4h", payload, 96, -30, 30, -30, 30)
+        if stalled:
+            # FAULT invalidates odometry. The four raw counters remain valid.
+            struct.pack_into("<5BHB", payload, 84, 15, 0, 3, 5, 8, 0x33, 1)
     tx_us = end + 200 if n else 200
     body = (struct.pack("<BBHQIQ", 1, kind, len(payload), boot,
                         n if seq is None else seq, tx_us) + payload)
     raw = body + struct.pack("<I", zlib.crc32(body))
     return b"@FB1 " + base64.b64encode(raw) + b"\n"
+
+
+def health(boot, stalled=False):
+    fields = dict(cycle=20)
+    if stalled:
+        fields.update(first_fault=1, first_reason=8, first_valid=15,
+                      first_cycle=5, faults=1)
+    data = b"".join(fmt.pack(fields[key]) if key in fields else bytes(fmt.size)
+                    for key, fmt in PAYLOADS[3][1])
+    body = struct.pack("<BBHQIQ", 1, 3, len(data), boot, 4, 200000) + data
+    return b"@FB1 " + base64.b64encode(
+        body + struct.pack("<I", zlib.crc32(body))) + b"\n"
 
 
 class Fake:
@@ -62,6 +77,19 @@ class Fake:
         self.writes = []
         self.rx = queue.Queue()
         self.closed = False
+        self.dtr = False
+        self.pulses = []
+        self.on_reset = None
+
+    @property
+    def rts(self):
+        return self.pulses[-1] if self.pulses else False
+
+    @rts.setter
+    def rts(self, level):
+        self.pulses.append(level)
+        if not level and self.on_reset:
+            self.on_reset()
 
     def write(self, data):
         self.writes.append(data)
@@ -325,6 +353,80 @@ class TestStation(unittest.TestCase):
         self.feed(8, 5)
         self.check_stop()
 
+    def feedback(self, n, state, **fields):
+        self.clock += .05
+        row, = self.decoder.feed(frame(n, state))
+        row.update(fields)
+        self.app._accept(row, self.clock)
+
+    def test_drive_evidence_without_recording(self):
+        self.assertIsNone(self.app.state()["last_drive"])
+        self.running()
+        first = self.app.state()["last_drive"]
+        self.app.drive(100, 0, 0, self.epoch)
+        self.feedback(8, 3, raw_counts=[0xffffffff, 0, 1, 0],
+                      applied_ticks=[-48, 12, 70, -500])
+        self.feedback(9, 3, raw_counts=[0, 0, 0, 0],
+                      applied_ticks=[43, -44, 10, 50])
+        self.app.drive(100, 0, 0, self.epoch)
+        self.feedback(10, 5, reason=8, failed_wheel=2, valid=0,
+                      raw_counts=[0, 1, 0, 0], applied_ticks=[500] * 4)
+        self.check_stop()
+        self.assertEqual(first["peak_ticks"], [30] * 4)
+        self.assertIn("未检测到预期编码器进展", self.app.error)
+        self.assertFalse(self.app.state()["recording"])
+        self.assertEqual(self.app.state()["last_drive"], dict(
+            target=[100, 0, 0], samples=3, peak_ticks=[48, 44, 70, 500],
+            count_changed=[True, False, True, False], state=5, reason=8,
+            failed_wheel=2))
+
+    def test_no_false_drive_evidence_without_permission(self):
+        self.first_armed()
+        self.app.drive(100, 0, 0, self.epoch)
+        self.feedback(6, 2, applied_ticks=[500] * 4)
+        self.feedback(7, 3, permitted=False, raw_counts=[100] * 4)
+        self.check_stop()
+        summary = self.app.state()["last_drive"]
+        self.assertEqual(summary["samples"], 0)
+        self.assertEqual(summary["peak_ticks"], [0] * 4)
+        self.assertFalse(any(summary["count_changed"]))
+
+    def test_incomplete_feedback_is_not_a_peak(self):
+        self.running()
+        self.app.drive(100, 0, 0, self.epoch)
+        self.feedback(8, 3, valid=13, raw_counts=[1] * 4,
+                      applied_ticks=[500] * 4)
+        self.check_stop()
+        summary = self.app.state()["last_drive"]
+        self.assertEqual(summary["samples"], 1)
+        self.assertEqual(summary["peak_ticks"], [30] * 4)
+        self.assertFalse(any(summary["count_changed"]))
+
+    def test_drive_summary_survives_release_and_expiry(self):
+        self.running()
+        self.app.stop()
+        self.feedback(8, 3, applied_ticks=[500] * 4)
+        self.feedback(9, 4, reason=1)
+        self.feedback(10, 1)
+        summary = self.app.state()["last_drive"]
+        self.assertEqual(summary["target"], [100, 0, 0])
+        self.assertEqual(summary["peak_ticks"], [30] * 4)
+        self.assertEqual(summary["reason"], 1)
+        self.assertEqual(summary["state"], 4)
+        self.feed(11)
+        self.feed(12)
+        self.app.drive(10, 0, 0, self.app.state()["drive_epoch"])
+        self.feed(13)
+        self.clock = self.app._expiry
+        self.app._tick(self.clock)
+        self.feedback(14, 4, reason=3)
+        summary = self.app.state()["last_drive"]
+        self.assertEqual(summary["target"], [10, 0, 0])
+        self.assertEqual(summary["samples"], 0)
+        self.assertEqual(summary["reason"], 3)
+        self.app.disconnect()
+        self.assertIsNone(self.app.state()["last_drive"])
+
     def test_missing_permission(self):
         self.running()
         self.app.drive(100, 0, 0, self.epoch)
@@ -353,6 +455,7 @@ class TestStation(unittest.TestCase):
         self.feed(8, boot=BOOT + 1)
         self.assertFalse(self.app.state()["ready"])
         self.assertIsNone(self.app.state()["identity"])
+        self.assertIsNone(self.app.state()["last_drive"])
         self.assertNotEqual(self.epoch, self.app.state()["drive_epoch"])
         self.assertEqual(len(self.device.writes), 3)
 
@@ -437,6 +540,9 @@ class TestStation(unittest.TestCase):
         self.feed(6, 2)
         self.feed(7, 3)
         self.assertEqual(call("/api/stop")[0], 200)
+        summary = json.loads(call("/api/state", None)[1])["last_drive"]
+        self.assertEqual(summary["samples"], 1)
+        self.assertEqual(summary["target"], [311, 0, 1582])
         self.assertEqual(call("/api/drive", body)[0], 400)
         self.assertEqual([w[30] for w in self.device.writes], [1, 2, 2, 3])
         self.check_stop()
@@ -463,6 +569,167 @@ class TestStation(unittest.TestCase):
         status, raw = call("/api/state", None)
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(raw)["recording"])
+        self.assertFalse(self.device.writes)
+
+    def stalled(self):
+        adapter = dict(port="virtual", usb="1a86:7523", location="test")
+        self.patch(link.capture, "ports", lambda: [adapter.copy()])
+        self.app._serial = None
+        self.app.connect("virtual")
+        with self.app._lock:
+            self.feed(0)
+            self.feed(1, stalled=True)
+            self.feed(2, stalled=True)
+            self.assertFalse(self.app.state()["can_recover"])
+            self.feed(3, stalled=True)
+            for row in self.decoder.feed(health(BOOT, stalled=True)):
+                self.app._accept(row, self.clock)
+            self.app._last_drive = dict(samples=4, target=[50, 0, 0])
+            state = self.app.state()
+            self.assertTrue(state["can_recover"])
+            self.assertFalse(state["ready"])
+            return dict(boot_id=str(BOOT), drive_epoch=state["drive_epoch"])
+
+    def reboot(self, boot=BOOT + 1, mode=1):
+        return (frame(0, boot=boot, mode=mode)
+                + b"".join(frame(n, boot=boot) for n in range(1, 4))
+                + health(boot))
+
+    def test_recover_http_verified_idle(self):
+        request = self.stalled()
+        call = self.serve()
+        body = json.dumps(request)
+        route = "/api/recover"
+        self.assertEqual(call(route, body, Origin="null")[0], 403)
+        self.assertEqual(call(route)[0], 400)
+        self.assertFalse(self.device.pulses)
+        self.device.on_reset = lambda: self.device.rx.put(self.reboot())
+        self.assertEqual(call(route, body)[0], 200)
+        self.assertEqual(call(route, body)[0], 400)
+        self.assertEqual(self.device.pulses, [True, False])
+        state = self.app.state()
+        self.assertFalse(state["recovering"] or state["can_recover"])
+        self.assertTrue(state["ready"])
+        self.assertEqual(state["identity"]["boot_id"], str(BOOT + 1))
+        self.assertIsNone(state["last_drive"])
+        with self.assertRaises(ValueError):
+            self.app.drive(10, 0, 0, request["drive_epoch"])
+        self.assertFalse(self.device.writes)
+        archive, = self.app.out.glob("recovery-*/before.json")
+        before = json.loads(archive.read_bytes())
+        self.assertEqual(before["identity"]["boot_id"], BOOT)
+        self.assertEqual(before["health"]["first_reason"], 8)
+        self.assertEqual(before["last_drive"]["target"], [50, 0, 0])
+        self.assertEqual(before["sample"]["raw_valid"], 15)
+
+    def test_recovery_refuses_other_faults_or_stale_requests(self):
+        args = self.stalled()
+        for name, value in (("boot_id", BOOT), ("boot_id", str(BOOT + 1)),
+                            ("drive_epoch", "old")):
+            with self.assertRaises(ValueError):
+                self.app.recover(**{**args, name: value})
+        for field, invalid in (
+                ("_adapter", {"usb": "1234:5678"}),
+                ("_identity", {"mode": 0, "board": "other"}),
+                ("_health", {"off_failures": 1, "driver_off_failures": 1,
+                             "faults": 2, "timing_faults": 1, "missed": 1,
+                             "first_reason": 7, "first_valid": 0,
+                             "boot_id": BOOT + 1}),
+                ("_sample", {"reason": 7, "write_failed_mask": 1,
+                             "off_failed": True, "disabled": False,
+                             "raw_valid": 14, "applied_ticks": [0, 0, 1, 0],
+                             "permitted": True, "timing_failed": True})):
+            for k, v in invalid.items():
+                with self.subTest(k=k), patch.dict(getattr(self.app, field),
+                                                   {k: v}):
+                    self.assertFalse(self.app.state()["can_recover"])
+                    with self.assertRaises(ValueError):
+                        self.app.recover(**args)
+        self.app.record(True)
+        with self.assertRaises(ValueError):
+            self.app.recover(**args)
+        self.app.record(False)
+        self.clock += .2
+        with self.assertRaises(ValueError):
+            self.app.recover(**args)
+        self.assertFalse(self.device.writes or self.device.pulses)
+
+    def test_recover_fails_if_not_persisted(self):
+        request = self.stalled()
+        with patch.object(recovery.os, "fsync", side_effect=OSError("disk")):
+            with self.assertRaisesRegex(OSError, "归档失败"):
+                self.app.recover(**request)
+        self.assertFalse(self.device.pulses or self.device.writes)
+        self.assertEqual(self.app.state()["sample"]["reason"], 8)
+        self.assertNotEqual(self.app.state()["drive_epoch"],
+                            request["drive_epoch"])
+
+    def test_recovery_has_no_intermediate_permission(self):
+        request = self.stalled()
+        epochs = []
+
+        def during_reset():
+            state = self.app.state()
+            self.assertTrue(state["recovering"])
+            self.assertFalse(state["ready"] or state["can_recover"])
+            epochs.append(state["drive_epoch"])
+            self.assertNotEqual(epochs[-1], request["drive_epoch"])
+            with self.assertRaises(ValueError):
+                self.app.drive(10, 0, 0, epochs[-1])
+            with self.assertRaises(ValueError):
+                self.app.record(True)
+            with self.assertRaises(ValueError):
+                self.app.recover(**request)
+            self.app.stop()
+            # Ignore a previous boot's health frame already in flight.
+            old = Decoder().feed(health(BOOT, stalled=True))[0]
+            self.app._accept(old, self.clock)
+            self.assertIsNone(self.app.state()["health"])
+            self.device.rx.put(self.reboot())
+
+        self.device.on_reset = during_reset
+        self.app.recover(**request)
+        self.assertNotEqual(self.app.state()["drive_epoch"], epochs[-1])
+        self.assertEqual(self.device.pulses, [True, False])
+        self.assertFalse(self.device.writes)
+
+    def test_recovery_refuses_changed_adapter_or_active_lines(self):
+        request = self.stalled()
+        self.device.dtr = True
+        with self.assertRaises(ValueError):
+            self.app.recover(**request)
+        self.device.dtr = False
+        request["drive_epoch"] = self.app.state()["drive_epoch"]
+        self.patch(link.capture, "ports", lambda: [])
+        with self.assertRaises(ValueError):
+            self.app.recover(**request)
+        self.assertFalse(self.device.pulses or self.device.writes)
+
+    def test_recovery_detects_motion_in_fault(self):
+        request = self.stalled()
+        self.app._sample["raw_counts"][0] = 1
+        self.feed(5, stalled=True)
+        with self.assertRaises(ValueError):
+            self.app.recover(**request)
+        self.assertFalse(self.device.pulses)
+
+    def test_recover_incompatible_firmware(self):
+        request = self.stalled()
+        self.device.on_reset = lambda: self.device.rx.put(self.reboot(mode=0))
+        with self.assertRaisesRegex(OSError, "固件不匹配"):
+            self.app.recover(**request)
+        self.assertTrue(self.device.closed)
+        self.assertFalse(self.app.state()["ready"])
+        self.assertFalse(self.device.writes)
+
+    def test_recover_no_new_boot_no_retry(self):
+        request = self.stalled()
+        self.device.on_reset = lambda: self.device.rx.put(self.reboot(BOOT))
+        self.patch(recovery, "TIMEOUT", .05)
+        with self.assertRaisesRegex(OSError, "未确认新启动"):
+            self.app.recover(**request)
+        self.assertEqual(self.device.pulses, [True, False])
+        self.assertTrue(self.device.closed)
         self.assertFalse(self.device.writes)
 
 

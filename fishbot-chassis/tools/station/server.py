@@ -20,6 +20,7 @@ ACTIONS = {
     "/api/disconnect": ("disconnect", set()),
     "/api/drive": ("drive", {"vx", "vy", "wz", "drive_epoch"}),
     "/api/stop": ("stop", set()),
+    "/api/recover": ("recover", {"drive_epoch", "boot_id"}),
     "/api/record": ("record", {"enabled"}),
 }
 

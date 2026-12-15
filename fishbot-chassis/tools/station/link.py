@@ -1,5 +1,6 @@
 """Exclusive serial session, bounded operator demand and FB1 telemetry."""
 
+from copy import deepcopy
 import math
 from pathlib import Path
 import secrets
@@ -11,10 +12,12 @@ import zlib
 from ..telemetry import capture
 from ..telemetry.archive import line
 from ..telemetry.protocol import Decoder
+from . import recovery
 
 
 ARM, DRIVE, STOP = 1, 2, 3
-IDLE, ARMED, RUN = 1, 2, 3
+IDLE, ARMED, RUN, STOPPING, FAULT = 1, 2, 3, 4, 5
+STALLED = 8
 HOLD_SECONDS = .150
 COMMAND_TTL_US = 200000
 ZERO = (0, 0, 0)
@@ -50,6 +53,9 @@ class Link:
         if self.out.is_relative_to(Path(__file__).resolve().parents[3]):
             raise ValueError("录制目录必须位于代码仓库之外")
         self._lock = threading.RLock()
+        self._feedback = threading.Condition(self._lock)
+        self._reset_boot = None
+        self._adapter = None
         self._serial = self._worker = None
         self._closing = False
         self._file = self._last = None
@@ -63,6 +69,9 @@ class Link:
 
     def _clear(self):
         self._identity = self._sample = self._health = None
+        self._off_error = False
+        self._last_drive = None
+        self._tracking = False
         self._sample_target = ZERO
         self._sample_at = -math.inf
         self._last_cycle = None
@@ -109,6 +118,20 @@ class Link:
         if self._serial.write(data) != len(data):
             raise OSError("串口写入不完整")
 
+    def _observe_run(self, old, row):
+        """Only confirmed RUN samples after our DRIVE and feedback checks."""
+        d = self._last_drive
+        if (row["disabled"] or row["write_mask"] != 15 or not row["odom_valid"]
+                or any(abs(t) > 500 for t in row["applied_ticks"])):
+            return
+        d["samples"] += 1
+        for i, ticks in enumerate(row["applied_ticks"]):
+            d["peak_ticks"][i] = max(d["peak_ticks"][i], abs(ticks))
+            # Raw uint32 equality detects changes across either wrap and
+            # preserves excursions even if the final count returns to origin.
+            if row["raw_counts"][i] != old["raw_counts"][i]:
+                d["count_changed"][i] = True
+
     def _stop(self, reason="", force=False):
         active = self._target != ZERO
         self._cancel()
@@ -134,6 +157,9 @@ class Link:
             return
         if kind not in ("identity", "sample", "health", "event"):
             return
+        # A blocking read may have completed before the reset took the lock.
+        if self._reset_boot is not None and row["boot_id"] == self._reset_boot:
+            return
         ident = self._identity
         if ident and (row["segment"] != ident["segment"]
                       or row["boot_id"] != ident["boot_id"]):
@@ -149,12 +175,19 @@ class Link:
             self._health = row
             self._tick(now)
         elif kind == "event" and row["source"] == 1:
+            self._off_error = True
             self._stop("驱动关断失败")
         elif kind == "sample":
             self.seq += 1
             self._sample_target = self._target
             old = self._sample
-            if (not old or row["state"] != IDLE or old["state"] != IDLE
+            state = row["state"]
+            check_off = state == FAULT or self._reset_boot is not None
+            if (not old or state not in (IDLE, FAULT) or old["state"] != state
+                    or (state == FAULT and (row["reason"] != STALLED
+                                            or old["reason"] != STALLED))
+                    or (check_off and (not recovery.output_off(row)
+                                       or not recovery.output_off(old)))
                     or old["raw_counts"] != row["raw_counts"]
                     or now - self._sample_at >= HOLD_SECONDS):
                 self._quiet = row["end"]
@@ -164,9 +197,23 @@ class Link:
                 self._stop("控制周期未递增")
                 self._sample = self._quiet = None
                 return
+            if self._tracking and not row["quality"]:
+                # STOP or a health record can cancel the host target before
+                # the first terminal sample arrives. Keep its original cause.
+                if state in (STOPPING, FAULT):
+                    self._last_drive.update(state=state, reason=row["reason"],
+                                            failed_wheel=row["failed_wheel"])
+                    self._tracking = False
+                elif self._target == ZERO and state == IDLE:
+                    self._tracking = False
+            if (state in (STOPPING, FAULT) and row["reason"] == STALLED
+                    and not row["quality"]):
+                self.error = "未检测到预期编码器进展，已撤销速度请求"
+                if self._target != ZERO:
+                    self._stop(self.error)
+                return
             if self._target == ZERO:
                 return
-            state = row["state"]
             if (self._phase == "arm_sent" and state == IDLE and old
                     and old["state"] == IDLE and row["reason"] == old["reason"]
                     and row["tx_us"] < self._command_deadline
@@ -194,14 +241,24 @@ class Link:
             self._last_cycle = row["cycle"]
             if self._phase is None:
                 self._write(ARM)
+                self._last_drive = dict(
+                    target=list(self._target), samples=0, peak_ticks=[0] * 4,
+                    count_changed=[False] * 4, state=IDLE, reason=0,
+                    failed_wheel=0)
+                self._tracking = True
                 self._phase = "arm_sent"
             elif waiting:
                 # The first ARMED sample can precede the grant within its
                 # cycle. Echo only the next strictly newer ARMED sample.
                 self._phase = "armed_seen"
+                self._last_drive["state"] = ARMED
                 return
             else:
+                if state == RUN:
+                    self._observe_run(old, row)
+                self._last_drive["state"] = state
                 self._write(DRIVE, self._target)
+                self._last_drive["target"] = list(self._target)
                 self._phase = "running" if state == RUN else "drive_sent"
             self._command_deadline = row["end"] + COMMAND_TTL_US
 
@@ -230,6 +287,8 @@ class Link:
                     for row in rows:
                         self._accept(row, now)
                         self._save(row)
+                    if rows and self._reset_boot is not None:
+                        self._feedback.notify_all()
         except Exception as exc:
             with self._lock:
                 if self._serial is device:
@@ -244,6 +303,8 @@ class Link:
             self.error = f"无法确认停车请求：{exc}"
         finally:
             self._serial = None
+            self._adapter = None
+            self._feedback.notify_all()
             self.port = ""
             self._clear()
             try:
@@ -253,17 +314,18 @@ class Link:
                 self.record(False)
 
     def connect(self, port):
-        if (not isinstance(port, str) or not port
-                or port not in selectable_ports()):
+        matches = [p for p in capture.ports() if p["port"] == port]
+        if not isinstance(port, str) or not port or len(matches) != 1:
             raise ValueError("请选择当前存在的串口")
         with self._lock:
             if self._closing:
                 raise ValueError("上位机正在关闭")
-            if self._connected():
+            if self._connected() or self._reset_boot is not None:
                 raise ValueError("请先断开当前串口")
             self._clear()
             self.error = ""
             device = capture._open(port)
+            self._adapter = matches[0]
             self._serial, self.port = device, port
             try:
                 device.timeout = .015
@@ -288,7 +350,8 @@ class Link:
         with self._lock:
             now = time.monotonic()
             self._tick(now)
-            if drive_epoch != self._epoch or not self._ready(now):
+            if (drive_epoch != self._epoch or self._reset_boot is not None
+                    or not self._ready(now)):
                 raise ValueError("设备未就绪或操作已过期，请松开后重新操作")
             received = now if received is None else received
             if now - received >= HOLD_SECONDS:
@@ -309,7 +372,74 @@ class Link:
 
     def stop(self):
         with self._lock:
-            self._stop(force=True)
+            self._stop(force=self._reset_boot is None)
+
+    def _can_recover(self, now):
+        """A stall invalidates odometry. Use raw counts for standstill."""
+        i, h, s = self._identity, self._health, self._sample
+        return bool(
+            self._connected() and self._reset_boot is None and not self._closing
+            and self._adapter and self._adapter.get("usb") == recovery.USB
+            and self._file is None and self._target == ZERO
+            and not self._off_error and self._quiet is not None
+            and now - self._sample_at < HOLD_SECONDS
+            and s and s["state"] == FAULT and s["reason"] == STALLED
+            and s["end"] - self._quiet >= 100000
+            and recovery.consistent(i, h, s)
+            and h["faults"] == 1 and h["first_fault"]
+            and h["first_reason"] == STALLED and h["first_valid"] == 15
+            and 0 < h["first_cycle"] <= h["cycle"])
+
+    def _restart_seen(self, device, prior):
+        if self._serial is not device:
+            raise OSError("复位期间串口已断开")
+        i, h, s = self._identity, self._health, self._sample
+        if not i or i["boot_id"] == prior["boot_id"]:
+            return False
+        if any(i[k] != prior[k] for k in recovery.PROFILE):
+            raise OSError("复位后设备或固件不匹配")
+        if self._fault() or self._off_error or (s and s["state"] == FAULT):
+            raise OSError("复位后设备仍有故障")
+        return (recovery.consistent(i, h, s) and not h["first_fault"]
+                and s["state"] == IDLE and self._ready(time.monotonic()))
+
+    def recover(self, drive_epoch, boot_id):
+        """Archive first, pulse once, confirm a fresh boot or disconnect."""
+        with self._feedback:
+            if (drive_epoch != self._epoch
+                    or not self._can_recover(time.monotonic())
+                    or boot_id != str(self._identity["boot_id"])):
+                raise ValueError("复位条件不满足或请求已过期")
+            device, prior = self._serial, self._identity
+            self._cancel()
+            if (self._adapter not in capture.ports()
+                    or device.dtr or device.rts):
+                raise ValueError("串口适配器或复位线状态异常")
+            try:
+                recovery.archive(self.out, self._adapter, prior, self._health,
+                                 self._sample, self._last_drive)
+            except OSError as exc:
+                raise OSError(f"故障归档失败，已取消复位：{exc}") from exc
+            if not self._can_recover(time.monotonic()):
+                raise ValueError("反馈已过期，已取消复位")
+            self._reset_boot = prior["boot_id"]
+            self._clear()
+            self.error = ""
+            try:
+                recovery.pulse(device)
+                if not self._feedback.wait_for(
+                        lambda: self._restart_seen(device, prior),
+                        recovery.TIMEOUT):
+                    raise OSError("未确认新启动和静止反馈，已断开")
+                self.error = ""
+                self._cancel()
+            except Exception as exc:
+                self.error = f"复位未确认：{exc}"
+                if self._serial is device:
+                    self._close()
+                raise OSError(self.error) from exc
+            finally:
+                self._reset_boot = None
 
     def state(self):
         if time.monotonic() >= self._scan_at:
@@ -327,7 +457,10 @@ class Link:
                 ports=self._ports, connected=self._connected(), port=self.port,
                 identity=_display(self._identity),
                 sample=_display(self._sample), health=_display(self._health),
-                ready=self._ready(now), seq=self.seq,
+                last_drive=deepcopy(self._last_drive),
+                ready=self._reset_boot is None and self._ready(now),
+                seq=self.seq, can_recover=self._can_recover(now),
+                recovering=self._reset_boot is not None,
                 error=self.error or self._scan_error,
                 recording=self._file is not None, target=list(self._target),
                 has_recording=bool(self._written), drive_epoch=self._epoch)
@@ -336,7 +469,8 @@ class Link:
         if type(enabled) is not bool:
             raise ValueError("录制开关无效")
         with self._lock:
-            if enabled and not self._connected():
+            if enabled and (not self._connected()
+                            or self._reset_boot is not None):
                 raise ValueError("请先连接设备")
             if enabled and not self._file:
                 path = self.out / (time.strftime("%Y%m%d-%H%M%S")

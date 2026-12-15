@@ -27,6 +27,8 @@ typedef struct {
     double deadband; /* zero unless supported by actuator evidence */
     double min_gain_mps, min_tau_s,
         max_tau_s; /* optional drive response envelope */
+    /* Local velocity feedforward, duty, duty per m/s and breakaway duty. */
+    double serial_friction_duty, serial_speed_gain, serial_start_duty;
 } fb_calibration_t;
 
 typedef struct {
@@ -70,6 +72,8 @@ typedef struct {
     double stall_distance[4], supported_mps[4];
     int direction[4];
     uint32_t quiet_us[4], reversing_us[4];
+    uint32_t launch_us[4];
+    int32_t launch_counts[4]; /* signed net progress, saturates at 3 edges */
     unsigned failed_wheel, write_mask;
     double measured[4], integral[4], duty[4];
     fb_planar_t pose, twist, cmd;

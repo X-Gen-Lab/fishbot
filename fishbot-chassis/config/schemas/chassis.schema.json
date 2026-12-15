@@ -34,6 +34,9 @@
         "jerk_mps3",
         "kp",
         "ki",
+        "serial_friction_duty",
+        "serial_speed_gain",
+        "serial_start_duty",
         "max_duty",
         "max_feedback_mps"
       ],
@@ -70,6 +73,17 @@
           "minimum": 0,
           "exclusiveMaximum": 1000
         },
+        "serial_friction_duty": {
+          "$ref": "#/definitions/duty"
+        },
+        "serial_speed_gain": {
+          "type": "number",
+          "minimum": 0,
+          "exclusiveMaximum": 100
+        },
+        "serial_start_duty": {
+          "$ref": "#/definitions/duty"
+        },
         "max_duty": {
           "type": "number",
           "exclusiveMinimum": 0,
@@ -82,6 +96,11 @@
     }
   },
   "definitions": {
+    "duty": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
     "linear": {
       "type": "number",
       "minimum": 0.001,

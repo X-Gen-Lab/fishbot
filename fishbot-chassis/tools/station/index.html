@@ -245,9 +245,26 @@
                 <div><dt>状态原因</dt><dd id="reason">—</dd></div>
                 <div><dt>首故障</dt><dd id="first">—</dd></div>
                 <div><dt>关断失败</dt><dd id="offFailed">—</dd></div>
-                <div><dt>故障通道</dt><dd id="failed">—</dd></div>
+                <div><dt>首个触发通道</dt><dd id="failed">—</dd></div>
             </dl>
         </article>
+    </section>
+    <section id="driveReport" hidden aria-label="最近一次速度请求">
+        <div id="driveIncident" hidden>
+            <div>
+                <strong id="incidentTitle" role="status"></strong>
+                <p id="recoverInfo"></p>
+            </div>
+            <button id="recover" type="button" aria-describedby="recoverInfo"
+                    class="primary" disabled>复位到待机</button>
+        </div>
+        <div id="driveSummary">
+            <div>
+                <strong>最近一次速度请求</strong>
+                <p id="lastTarget"></p>
+            </div>
+            <div id="drivePeaks"></div>
+        </div>
     </section>
     <footer>
         <span>设备 <b id="device">—</b></span><span>固件 <b id="firmware">—</b></span>

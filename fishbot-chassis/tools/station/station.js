@@ -7,7 +7,7 @@
         Number.isFinite(v) ? v.toFixed(n) + unit : "—";
     const states = ["BOOT", "IDLE", "ARMED", "RUN", "STOP", "FAULT"];
     const reasons = ["正常", "已撤销", "连接中断", "指令过期", "指令异常",
-        "配置异常", "时序异常", "反馈异常", "失速", "紧急停车", "输出写入失败",
+        "配置异常", "时序异常", "反馈异常", "无同向计数进展", "紧急停车", "输出写入失败",
         "关断失败", "停车超时", "计算异常"];
     const wheels = ["M1", "M2", "M3", "M4"];
     const axes = ["X", "Y", "Z"];
@@ -24,6 +24,7 @@
     let busy = false;
     let hold = null;
     let stopping = false;
+    let resetting = false;
     let blockedEpoch = null;
     let networkError = "";
     let warning = "";
@@ -34,7 +35,9 @@
     let muted = new Set();
 
     function showNotice() {
-        const message = warning || (!replay && (networkError || device.error));
+        const duplicate = device.sample?.reason === 8 && device.sample.state === 5 &&
+            device.error === "未检测到预期编码器进展，已撤销速度请求";
+        const message = warning || (!replay && (networkError || (!duplicate && device.error)));
         $("notice").hidden = !message;
         text("notice", message || "");
     }
@@ -396,6 +399,69 @@
             [1, 2, 3].includes(device.sample.state);
     }
 
+    const report = $("driveReport");
+    const dashboard = document.querySelector(".dashboard");
+    const channels = wheels.map((label, i) => {
+        const column = document.createElement("div");
+        column.style.setProperty("--wheel", colors[i]);
+        const peak = document.createElement("b");
+        const counts = document.createElement("span");
+        column.append(peak, counts);
+        $("drivePeaks").append(column);
+        return {label, peak, counts};
+    });
+
+    function canRecover() {
+        const s = device.sample;
+        return local && !replay && !busy && !hold && !stopping && !resetting &&
+            !networkError && !device.recovering && !document.hidden &&
+            device.connected && device.identity?.mode === 1 &&
+            typeof device.identity.boot_id === "string" && device.drive_epoch &&
+            s?.boot_id === device.identity.boot_id && s.state === 5 &&
+            s.reason === 8 && fresh(s) && now() - lastSampleAt < 250 &&
+            !device.recording && device.can_recover === true;
+    }
+
+    function driveReport(online) {
+        const s = device.sample;
+        const d = device.last_drive;
+        const resettingNow = resetting || device.recovering;
+        const fault = s?.state === 5 && s.reason === 8;
+        const incident = !!(fault || resettingNow);
+        report.hidden = !online || (!incident && !d);
+        $("recover").disabled = !canRecover();
+        if (report.hidden) return;
+        // Never move the direction pad under a held pointer during a run.
+        if (report.classList.contains("incident") !== incident) {
+            report.classList.toggle("incident", incident);
+            if (incident) dashboard.before(report);
+            else dashboard.after(report);
+        }
+        $("driveIncident").hidden = !incident;
+        if (incident) {
+            const first = wheels[s?.failed_wheel - 1];
+            text("incidentTitle", resettingNow ? "正在核对设备重启后的待机状态" :
+                "未检测到预期的同向编码器进展" +
+                (first ? " · " + first + " 首先触发保护" : ""));
+            text("recoverInfo", resettingNow ? "复位不会恢复之前的速度请求。" :
+                device.recording ? "请先结束录制，再检查车轮与编码器。" :
+                "请检查车轮与编码器。复位会归档故障并重启设备，不会自动续行。" +
+                (device.can_recover ? "" : " 当前复位条件未满足。"));
+            text("recover", resettingNow ? "复位中…" : "复位到待机");
+        }
+        const sampled = d?.samples > 0 && validArray(d.peak_ticks, 4) &&
+            Array.isArray(d.count_changed) && d.count_changed.length === 4;
+        const goal = validArray(d?.target, 3) ? d.target : null;
+        text("lastTarget", goal ? "纵向 " + goal[0] + " · 横向 " + goal[1] +
+            " mm/s · 偏航 " + goal[2] + " mrad/s" : "未记录目标速度");
+        channels.forEach(({label, peak, counts}, i) => {
+            peak.textContent = label + "  " + (sampled ?
+                fmt(d.peak_ticks[i] / 5, 1, "%") : "—");
+            counts.textContent = sampled ? "峰值 · 计数" +
+                (d.count_changed[i] ? "有变化" : "未变") : "未采样";
+        });
+    }
+
     function controls() {
         const online = !replay && device.connected;
         const live = online && !networkError;
@@ -448,13 +514,15 @@
         $("liveTools").hidden = $("recordTools").hidden = replay;
         $("fileTools").hidden = $("replayTools").hidden = !replay;
         document.body.classList.toggle("replaying", replay);
+        driveReport(online);
         showNotice();
     }
 
     async function request(path, payload) {
         if (!local || replay) throw new Error("当前为离线模式");
         const timeout = new AbortController();
-        const timer = setTimeout(() => timeout.abort(), path === "drive" ? 125 : 2000);
+        const timer = setTimeout(() => timeout.abort(),
+            path === "drive" ? 125 : path === "recover" ? 8000 : 2000);
         try {
             const options = {
                 signal: timeout.signal, cache: "no-store", mode: "same-origin",
@@ -659,6 +727,7 @@
     async function command(action, payload) {
         if (busy || replay || !local) return;
         busy = true;
+        resetting = action === "recover";
         ++generation;
         warn("");
         controls();
@@ -669,6 +738,8 @@
             warn(err.message);
         } finally {
             device.ready = false;
+            if (resetting) device.can_recover = false;
+            resetting = false;
             busy = false;
             controls();
         }
@@ -676,6 +747,11 @@
     $("connect").onclick = () => device.connected ?
         command("disconnect", {}) : command("connect", {port: $("port").value});
     $("record").onclick = () => command("record", {enabled: !device.recording});
+    $("recover").onclick = () => {
+        if (canRecover()) command("recover", {
+            drive_epoch: device.drive_epoch, boot_id: device.identity.boot_id
+        });
+    };
     $("export").onclick = () => {
         if (local && !replay && device.has_recording && !hold) {
             const a = document.createElement("a");

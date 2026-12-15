@@ -294,6 +294,147 @@ static void local_stops(void) {
     puts("PASS local revoke, disconnect, expiry, stale input and stall latch");
 }
 
+/** \brief           A local launch must still stop on silent encoders. */
+static void local_launch(void) {
+    for (int sign = -1; sign <= 1; sign += 2) {
+        fb_rig_t r;
+        arm_local(&r);
+        for (unsigned n = 0; n < 40; ++n) {
+            send(&r, 0);
+            step(&r);
+            assert(r.c.state == FB_RUN && r.writes == 4);
+            for (unsigned i = 0; i < 4; ++i)
+                assert(!r.requested[i] && !r.c.stall_us[i]);
+        }
+        double peak[4] = {0};
+        uint64_t first = r.f.end;
+        for (unsigned n = 0; n < 30; ++n) {
+            send(&r, sign * .05);
+            step(&r);
+            if (r.c.state == FB_FAULT)
+                break;
+            assert(r.c.state == FB_RUN && r.writes == 4);
+            for (unsigned i = 0; i < 4; ++i) {
+                double mag = r.requested[i] * sign * r.c.cfg.motor_sign[i];
+                assert(mag > 0 && mag <= .4);
+                if (n >= 20)
+                    assert(mag < peak[i]); /* No boost beyond 200 ms. */
+                peak[i] = fmax(peak[i], mag);
+            }
+        }
+        for (unsigned i = 0; i < 4; ++i)
+            assert(peak[i] >= .3);
+        assert(r.c.state == FB_FAULT && r.c.reason == FB_STALLED);
+        assert(r.time - first >= 200000 && r.time - first < 300000);
+        assert(!r.c.timing_faults);
+        assert(r.c.disabled && !r.c.arm_epoch && !r.writes);
+        wait_steps(&r, 12);
+        assert(r.c.state == FB_FAULT && r.c.faults == 1 && !r.writes);
+    }
+    puts("PASS local zero, signed launch and no-feedback deadline");
+}
+
+/** \brief           End launch on three net counts, together or split. */
+static void local_breakaway(void) {
+    static const int s_delta[][4] = {{3, 2, 1, -1}, {0, 1, 2, 3}, {0, 0, 0, 1}};
+    for (int sign = -1; sign <= 1; sign += 2) {
+        fb_rig_t r;
+        arm_local(&r);
+        for (unsigned n = 0; n < 12; ++n) {
+            send(&r, sign * .05);
+            step(&r);
+        }
+        double peak[4];
+        memcpy(peak, r.requested, sizeof peak);
+        int net[4] = {0};
+        for (unsigned n = 0; n < sizeof s_delta / sizeof *s_delta; ++n) {
+            for (unsigned i = 0; i < 4; ++i) {
+                net[i] += s_delta[n][i];
+                r.f.count[i] += sign * r.c.cfg.encoder_sign[i] * s_delta[n][i];
+            }
+            send(&r, sign * .05);
+            step(&r);
+            assert(r.c.state == FB_RUN && r.writes == 4);
+            for (unsigned i = 0; i < 4; ++i) {
+                assert(sign * r.requested[i] * r.c.cfg.motor_sign[i] > 0);
+                if (net[i] >= 3)
+                    assert(fabs(r.requested[i]) < fabs(peak[i]));
+                else
+                    assert(r.requested[i] == peak[i]);
+            }
+        }
+    }
+    puts("PASS local launch handoff on signed net counts");
+}
+
+/** \brief           Progress on three wheels cannot clear a fourth's timer. */
+static void local_progress(void) {
+    for (unsigned lost = 0; lost < 4; ++lost) {
+        fb_rig_t r;
+        int sign = lost % 2 ? -1 : 1;
+        arm_local(&r);
+        uint64_t last_progress = r.f.end + 119 * FB_PERIOD_US;
+        for (unsigned n = 0; n < 150; ++n) {
+            /* A delayed start, then 6 or 7 counts per 10 ms near 50 mm/s. */
+            for (unsigned i = 0; i < 4; ++i)
+                if (n >= 12 && (n < 120 || i != lost))
+                    r.f.count[i] +=
+                        sign * (6 + (int)(n % 2)) * r.c.cfg.encoder_sign[i];
+            send(&r, sign * .05);
+            step(&r);
+            if (n >= 120 && r.c.state == FB_FAULT)
+                break;
+            assert(r.c.state == FB_RUN && r.writes == 4);
+            if (n >= 12 && n < 120)
+                for (unsigned i = 0; i < 4; ++i)
+                    assert(!r.c.stall_us[i] && sign * r.c.measured[i] > 0);
+        }
+        assert(r.c.state == FB_FAULT && r.c.reason == FB_STALLED);
+        assert(r.c.failed_wheel == lost + 1 && r.c.disabled && !r.writes);
+        assert(r.time - last_progress < 300000 && !r.c.timing_faults);
+    }
+    puts("PASS local delayed start, sustained counts and single-wheel loss");
+}
+
+/** \brief           Enforce the configured cap and normal revoke on launch. */
+static void local_launch_limits(void) {
+    fb_calibration_t g = s_board_profile;
+    fb_rig_t r;
+    g.max_duty = .15;
+    reset_rig(&r);
+    fb_control_init_local(&r.c, &g, ++s_boot_id);
+    wait_steps(&r, 12);
+    r.m.enable = make(&r, r.c.idle_token, 0);
+    r.m.has_enable = true;
+    step(&r);
+    assert(r.c.state == FB_ARMED && r.c.disabled && !r.writes);
+    for (unsigned n = 0; n < 20; ++n) {
+        send(&r, .05);
+        step(&r);
+        assert(r.c.state == FB_RUN && r.writes == 4);
+    }
+    for (unsigned i = 0; i < 4; ++i)
+        assert(r.requested[i] == .15 * g.motor_sign[i]);
+    r.m.revoke = true;
+    step(&r);
+    assert(r.c.state == FB_STOP && r.c.reason == FB_REVOKED);
+    assert(r.c.disabled && !r.c.arm_epoch && !r.writes);
+    wait_steps(&r, 12);
+    assert(r.c.state == FB_IDLE && r.c.disabled && !r.writes);
+
+    /* The same profile outside the local domain retains plain PI. */
+    g.commissioned = true;
+    arm_profile(&r, &g);
+    for (unsigned n = 0; n < 20; ++n) {
+        send(&r, .05);
+        step(&r);
+        assert(r.c.state == FB_RUN && r.writes == 4);
+        for (unsigned i = 0; i < 4; ++i)
+            assert(fabs(r.requested[i]) < .1);
+    }
+    puts("PASS local launch clamp, release and separation from plain PI");
+}
+
 /** \brief           Check command age, overflow and expiry equality. */
 static void windows(void) {
     fb_request_t r = {0};
@@ -1105,6 +1246,10 @@ int main(void) {
     replay_boot();
     local_grant();
     local_stops();
+    local_launch();
+    local_breakaway();
+    local_progress();
+    local_launch_limits();
     grant_time();
     replay_denied();
     timing_limits();

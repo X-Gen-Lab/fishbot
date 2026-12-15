@@ -12,6 +12,9 @@
     "jerk_mps3": 170,
     "kp": 0.6,
     "ki": 1.5,
+    "serial_friction_duty": 0.18,
+    "serial_speed_gain": 1.25,
+    "serial_start_duty": 0.38,
     "max_duty": 1.0,
     "max_feedback_mps": 1.5
   }

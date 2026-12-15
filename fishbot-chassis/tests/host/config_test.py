@@ -34,6 +34,10 @@ assert control["accel_mps2"] == control["decel_mps2"] == 2.5
 assert control["jerk_mps3"] == 170
 assert (control["kp"], control["ki"], control["max_duty"]) == (.6, 1.5, 1.)
 assert control["max_feedback_mps"] == 1.5
+serial = ("serial_friction_duty", "serial_speed_gain", "serial_start_duty")
+assert tuple(control[k] for k in serial) == (.18, 1.25, .38)
+for k in serial:
+    assert f".{k} = {control[k]}," in expected["profile.h"]
 board = source["board"]
 assert board["pwm_clock_hz"] == 500 * board["pwm_hz"] == 500000
 
@@ -56,6 +60,29 @@ def reject(doc):
         return
     raise AssertionError(f"unexpected acceptance: {doc}")
 
+
+for k in serial:
+    doc = deepcopy(source)
+    del doc["chassis"]["control"][k]
+    reject(doc)
+    upper = 100 if k == "serial_speed_gain" else math.nextafter(1., math.inf)
+    for v in (True, None, -.001, math.nan, math.inf, -math.inf, upper):
+        doc["chassis"]["control"][k] = v
+        reject(doc)
+    doc["chassis"]["control"][k] = control[k] + .01
+    assert render(doc)["profile.sha256"] != expected["profile.sha256"]
+
+for duty, gain in ((0., 0.), (1., math.nextafter(100., 0.))):
+    doc = deepcopy(source)
+    doc["chassis"]["control"].update(zip(serial, (duty, gain, duty)))
+    validate(doc)
+
+for key, direction in (("serial_start_duty", 0.), ("serial_friction_duty", 1.)):
+    doc = deepcopy(source)
+    doc["chassis"]["control"].update(serial_start_duty=.5,
+                                      serial_friction_duty=.5)
+    doc["chassis"]["control"][key] = math.nextafter(.5, direction)
+    reject(doc)
 
 for field, value in [
     ("chassis.mode", "observe"), ("chassis.mode", "fixture"),
@@ -123,4 +150,4 @@ for (i, j), (x, y) in combinations(wires, 2):
     reject(doc)
     b[y] = a[j]
     reject(doc)
-print("PASS Observe, numeric limits, duplicate keys, 276 swaps + 276 overlaps")
+print("PASS serial, numeric limits, duplicate keys, 276 swaps + 276 overlaps")
