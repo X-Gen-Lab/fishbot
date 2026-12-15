@@ -34,6 +34,7 @@ static bool read_reg(uint8_t reg, uint8_t* data, size_t n) {
 static void retry(uint8_t reason, uint64_t now) {
     s_service.values.imu_kind = FB_UNKNOWN_IMU;
     s_service.values.imu_status = reason;
+    s_service.values.raw_valid &= ~FB_RAW_IMU;
     s_service.candidate = 0;
     s_service.setting = 0;
     s_service.ready_us = now + 1000000;
@@ -105,7 +106,10 @@ bool fb_sensors_open(void) {
         .imu_status = FB_NOT_READY,
         .range_m = NAN,
         .voltage_v = NAN,
+        .unfiltered_v = NAN,
         .battery_status = battery ? FB_NOT_READY : FB_BUS_ERROR,
+        .echo_reason =
+            s_service.sonar ? FB_ECHO_NOT_READY : FB_ECHO_OPEN_FAILED,
         .sonar_status = s_service.sonar ? FB_NOT_READY : FB_BUS_ERROR};
     return battery && s_service.sonar && fb_board_i2c_ready();
 }
@@ -126,6 +130,7 @@ void fb_sensors_step(fb_readings_t* out) {
                                .sonar_status = FB_NO_DEVICE,
                                .battery_status = FB_NO_DEVICE,
                                .range_m = NAN,
+                               .unfiltered_v = NAN,
                                .voltage_v = NAN};
         return;
     }

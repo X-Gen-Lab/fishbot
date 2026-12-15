@@ -39,11 +39,14 @@ foreach(
         mpu
         mpu-alt
         lsm-alt
+        raw-words
+        imu-zero
         bad-id
         configure
         write
         frame
         stale
+        stale-after
         status
         no-bus
         queue
@@ -58,11 +61,17 @@ foreach(
         reenable
         reset
         late
+        overdue
         noise
+        noise-after
         full
         overflow
         zero
+        no-pulse
+        wrong-buffer
+        first-half
         near
+        far
         receive
         high
         low
@@ -72,6 +81,10 @@ foreach(
         route
         cal
         clip
+        adc-zero
+        mv-zero
+        mv-high
+        adc-recovery
         adc-read
         voltage
         cal-delete

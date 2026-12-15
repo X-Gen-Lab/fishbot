@@ -1,12 +1,20 @@
 """Boot the application in the S3 model with zero physical device access."""
 import argparse
+import base64
+from collections import Counter
 from pathlib import Path
 import re
+import struct
 import subprocess
 import tempfile
+import zlib
 
 import configure
 import sdk
+from telemetry.protocol import decode_line
+
+VERSION = "1.1.0"
+PERIOD_US = 10000
 
 
 def require(ok, message):
@@ -28,6 +36,135 @@ def identity(build):
     return commit, configure.digest(inputs)
 
 
+def frames(text):
+    # Only the final unterminated line may have been cut by the timeout.
+    # Use the strict decoder, never the recovery path of a serial capture.
+    for match in re.finditer(r"^[^\n]*@FB[^\n]*\n", text, re.M):
+        line = match[0][:-1].removesuffix("\r")
+        try:
+            row = decode_line(line.encode("ascii"))
+        except ValueError as exc:
+            raise ValueError(f"invalid FB1 line at {match.start()}") from exc
+        yield match.start(), line, row
+
+
+def sample(row):
+    # The first accepted counter baseline cannot yet supply odometry.
+    baseline = row["cycle"] == 1
+    require(row["cycle"] > 0 and row["boot"] == (2 if baseline else 3)
+            and row["state"] == 1 and row["wakes"] == 1
+            and row["raw_valid"] == 15
+            and row["valid"] == (0 if baseline else 15)
+            and row["odom_valid"] == (not baseline)
+            and row["fresh"] and row["commit_valid"]
+            and row["off_requested"] and row["disabled"]
+            and not any(row[key] for key in (
+                "reason", "failed_wheel", "write_mask", "fault_write_mask",
+                "off_failed_mask", "write_failed_mask", "off_failed",
+                "timing_failed", "commissioned", "permitted",
+                "physical_off_confirmed", "imu_fused"))
+            and not any(row["applied_ticks"]), "unexpected FB1 drive state")
+    require(0 < row["release"] <= row["start"] <= row["end"]
+            <= row["sample_us"] <= row["tx_us"]
+            and row["tx_us"] - row["sample_us"] < 150000
+            and row["end"] == row["previous"]
+            and row["end"] - row["start"] <= 1000
+            and row["sample_us"] - row["release"] < PERIOD_US
+            and row["commit_us"] <= row["sample_us"] - row["end"],
+            "invalid FB1 sample timing")
+    # The first control publication can precede the service's first poll.
+    # Only that baseline may have the exact unpublished sensor sentinel.
+    statuses = row["imu_status"], row["sonar_status"], row["battery_status"]
+    pending = (baseline and statuses == (1, 1, 1) and row["led_failed"]
+               and not any(row[key] for key in (
+                   "imu_us", "sonar_us", "battery_us", "imu_seq",
+                   "sonar_seq", "battery_seq", "echo_reason")))
+    # No physical encoders, ADC, transducer or I2C slave in this model.
+    require(not any(row["raw_counts"]) and not any(row["measured"])
+            and row["imu_kind"] == 0 and row["sensor_valid"] == 0
+            and (pending or (row["imu_status"] in (1, 6)
+                             and row["sonar_status"] in (2, 3, 6)
+                             and row["battery_status"] == 2
+                             and not row["led_failed"])),
+            "invalid virtual sensor reading")
+
+
+def health(row):
+    require(not any(row[key] for key in (
+        "missed", "overrun", "off_failures", "driver_off_failures",
+        "timing_faults", "faults", "events_dropped", "first_cycle",
+        "first_wakes", "first_release", "first_start", "first_end",
+        "first_prior", "first_done", "cause", "cleanup", "watchdog",
+        "first_valid", "first_reason", "first_fault"))
+        and not any(row["first_counts"]), "FB1 fault or lost event")
+    require(row["observations"] == row["cycle"] > 0
+            and row["worst_us"] < PERIOD_US and row["span_us"] <= 1000
+            and 0 < row["p50_us"] <= row["p95_us"] <= row["p99_us"] <= PERIOD_US
+            and all(row[key] > 0 for key in (
+                "stack", "service_stack", "diag_stack", "heap_min", "largest")),
+            "invalid FB1 health statistics")
+
+
+def check_frames(text, commit, profile, reports):
+    expected = dict(device_id=None, git=commit, config=profile, fw=VERSION,
+                    sdk="v6.1.1", board="4WD V2", period_us=PERIOD_US,
+                    mode=0, commissioned=False)
+    counts = Counter()
+    timeline = list(reports)
+    slots = [(pos, "text") for pos, _, _ in reports]
+    sources = set()
+    boot = tx = cycle = 0
+    epoch = None
+    for seq, (pos, _, row) in enumerate(frames(text), 1):
+        kind = row["kind"]
+        counts[kind] += 1
+        if seq == 1:
+            boot = row["boot_id"]
+            require(boot and kind == "identity", "missing initial FB1 identity")
+        require(row["boot_id"] == boot and row["frame_seq"] == seq
+                and row["tx_us"] >= tx, "FB1 sequence or clock discontinuity")
+        tx = row["tx_us"]
+        if kind == "identity":
+            require(all(row[key] == value for key, value in expected.items()),
+                    "incorrect FB1 firmware or device identity")
+            slots.append((pos, kind))
+        elif kind == "sample":
+            sample(row)
+            if epoch is None:
+                epoch = row["release"] - row["cycle"] * PERIOD_US
+            require(row["cycle"] > cycle
+                    and row["release"] == epoch + row["cycle"] * PERIOD_US,
+                    "stale FB1 sample or incorrect release grid")
+            cycle = row["cycle"]
+            timeline.append((pos, cycle, None))
+        elif kind == "health":
+            health(row)
+            timeline.append((pos, row["cycle"], row["worst_us"]))
+            slots.append((pos, kind))
+        else:
+            # QEMU has no real sensor data and no off/control fault.
+            status = {4: (1, 6), 5: (2, 3, 6), 6: (2,), 7: (0, 1)}
+            require(kind == "event" and row["mask"] == 0
+                    and row["status"] in status.get(row["source"], ())
+                    and row["event_seq"] == counts[kind]
+                    and 0 < row["at_us"] <= tx, "unexpected FB1 event")
+            sources.add(row["source"])
+
+    # Three independent CPU0 reporting slots read the latest published
+    # cycle. They need not be equal, but neither cycle nor peak can rewind.
+    ordered = sorted(timeline)
+    cycles = [n for _, n, _ in ordered]
+    peaks = [peak for _, _, peak in ordered if peak is not None]
+    require(cycles == sorted(cycles) and peaks == sorted(peaks),
+            "FB1/text disagreement")
+    # Slot order also catches an entirely missing six-line text report.
+    order = ("identity", "health", "text")
+    require(all(kind == order[i % 3]
+                for i, (_, kind) in enumerate(sorted(slots)))
+            and counts["sample"] >= len(reports) and cycle > 150
+            and {4, 5, 6} <= sources, "incomplete FB1 stream")
+
+
 def check(text, commit, profile):
     # Reject unsafe evidence even if the outer timeout cut a report short.
     require(not re.search(r"Guru Meditation|abort\(\)|assert failed|"
@@ -37,26 +174,31 @@ def check(text, commit, profile):
                           r"commissioned|timing_faults|missed|reason|overrun)"
                           r"=[1-9]", text), "fault or unsafe state")
     # Parse only product diagnostics. Driver logs can interleave on CPU0.
-    records = re.findall(r"^I \(\d+\) ((?:board|chassis|control|drive|sensing|"
-                         r"timing): [^\r\n]*)\r?\n", text, re.M)
+    records = list(re.finditer(
+        r"^I \(\d+\) ((?:board|chassis|control|drive|sensing|timing): "
+        r"[^\r\n]*)\r?\n", text, re.M))
     startup = [
-        f"board: 4WD V2 fw=1.0.0 sdk=v6.1.1 i2c=1 config={profile}",
+        f"board: 4WD V2 fw={VERSION} sdk=v6.1.1 i2c=1 config={profile}",
         f"board: source={commit}",
         "chassis: mode=observe commissioned=0 period_us=10000",
         "drive: open=1", "sensing: resources=0 service=1",
     ]
-    require(records[:len(startup)] == startup, "incorrect startup or identity")
+    require([r[1] for r in records[:len(startup)]] == startup,
+            "incorrect startup or identity")
     reports = records[len(startup):]
     cycles = []
+    timeline = []
     for pos in range(0, len(reports), 6):
-        frame = reports[pos:pos + 6]
+        frame = [r[1] for r in reports[pos:pos + 6]]
         boot = pos == 0 and frame[0].startswith("chassis: boot=2 ")
         state = 0 if boot else 1
         stamp = re.fullmatch(
             rf"chassis: boot={2 + state} n=(\d+) fresh={state} missed=0 "
-            r"max_us=\d+ stack=\d+ heap_min=\d+ largest=\d+", frame[0])
+            r"max_us=(\d+) stack=\d+ heap_min=\d+ largest=\d+", frame[0])
         require(stamp, f"invalid release: {frame[0]}")
         cycle = int(stamp[1])
+        require(int(stamp[2]) < PERIOD_US, "text reports a missed deadline")
+        observations = r"\d+" if boot else str(cycle)
         fields = (
             rf"control: state={state} reason=0 wheel=0 commissioned=0 write=0 "
             r"first_write=0 timing_faults=0",
@@ -64,7 +206,8 @@ def check(text, commit, profile):
             r"off_failures=0 hw_api_failures=0 off_mask=0 write_fail_mask=0",
             r"sensing: imu=1 kind=0 sonar=\d+ battery=[12] led_failed=[01]"
             if boot else r"sensing: imu=1 kind=0 sonar=\d+ battery=2 led_failed=0",
-            r"timing: observations=\d+ p50_us=\d+ p95_us=\d+ p99_us=\d+ overrun=0",
+            rf"timing: observations={observations} p50_us=\d+ "
+            r"p95_us=\d+ p99_us=\d+ overrun=0",
             r"timing: wake_us=\d+ sample_us=\d+ compute_us=\d+ commit_us=\d+ "
             r"copy_us=\d+",
         )
@@ -74,14 +217,28 @@ def check(text, commit, profile):
         # its complete lines above, but never count it as liveness evidence.
         if not boot and len(frame) == 6:
             cycles.append(cycle)
+            timeline.append((reports[pos].start(), cycle, int(stamp[2])))
     require(len(cycles) >= 3 and cycles[-1] > 150 and
             all(a < b for a, b in zip(cycles, cycles[1:])), "no progress")
+    check_frames(text, commit, profile, timeline)
     return cycles
 
 
 def challenge(text, commit, profile):
     def corrupt(value):
         return ("0" if value[0] != "0" else "1") + value[1:]
+
+    rejected = 0
+
+    def reject(label, modified):
+        nonlocal rejected
+        require(modified != text, f"mutation not applied: {label}")
+        try:
+            check(modified, commit, profile)
+        except ValueError:
+            rejected += 1
+            return
+        raise ValueError(f"undetected mutation: {label}")
 
     changes = [
         (commit, corrupt(commit)), (profile, corrupt(profile)),
@@ -91,19 +248,49 @@ def challenge(text, commit, profile):
         (" write_fail_mask=0", ""), ("hw_api_failures=0", "hw_api_failures=1"),
         ("first_write=0", "first_write=4"),
     ]
+    reject("old startup", text.replace(f"fw={VERSION}", "fw=1.0.0", 1))
     before, marker, running = text.partition("chassis: boot=3 ")
+    reject("cycle count", before + marker + re.sub(
+        r"observations=\d+", "observations=0", running, count=1))
     for old, bad in changes:
         # Damage just one operating frame. Adjacent healthy reports must
         # not repair missing or corrupted evidence.
         modified = (text.replace(old, bad, 1) if old in (commit, profile)
                     else before + marker + running.replace(old, bad, 1))
-        require(modified != text, f"mutation not applied: {old}")
-        try:
-            check(modified, commit, profile)
-        except ValueError:
-            continue
-        raise ValueError(f"undetected mutation: {old}")
-    return len(changes)
+        reject(old, modified)
+
+    lines = {name: [] for name in ("identity", "sample", "health", "event")}
+    for _, line, row in frames(text):
+        lines[row["kind"]].append(line)
+    middle = lines["sample"][len(lines["sample"]) // 2]
+    reject("deleted sample", text.replace(middle, "", 1))
+    reject("missing FB1", re.sub(r"^@FB1 .*\n", "", text, flags=re.M))
+    # Flip a field in one middle record and repair its CRC to exercise
+    # semantic checks independently of the framing checks.
+    header = struct.calcsize("<BBHQIQ")
+    flags = header + struct.calcsize("<I5Q4I4f2I5B")
+    mutations = [
+        ("bad CRC", "sample", -1, 1),
+        ("old version", "identity", header + 16 + 40 + 64 + 2, 1),
+        ("other boot", "sample", 4, 1),
+        ("wrong cycle", "sample", header, 1),
+        ("missing off", "sample", flags, 1 << 5),
+        ("permission", "sample", flags + 1, 1 << 1),
+        ("physical off", "sample", flags + 1, 1 << 2),
+        ("write", "sample", flags + 3, 8),
+        ("missed", "health", header + 4, 1),
+        ("event gap", "event", header, 1),
+        ("virtual reading", "event", header + struct.calcsize("<IQI2B"), 1),
+    ]
+    for label, kind, offset, mask in mutations:
+        line = lines[kind][len(lines[kind]) // 2]
+        data = bytearray(base64.b64decode(line[5:], validate=True))
+        data[offset] ^= mask
+        if offset >= 0:
+            data[-4:] = struct.pack("<I", zlib.crc32(data[:-4]))
+        corrupted = "@FB1 " + base64.b64encode(data).decode("ascii")
+        reject(label, text.replace(line, corrupted, 1))
+    return rejected
 
 
 def run(build, log):
@@ -140,11 +327,13 @@ def run(build, log):
                 pass
             else:
                 raise RuntimeError(f"guest terminated early {result.returncode}")
-    text = log.read_text(errors="replace")
+    text = log.read_bytes().decode("ascii", errors="replace")
     cycles = check(text, commit, profile)
     rejected = challenge(text, commit, profile)
+    counts = Counter(row["kind"] for _, _, row in frames(text))
     print(f"PASS virtual Observe: {len(cycles)} reports, cycles "
-          f"{cycles[0]}..{cycles[-1]}, {rejected} rejected mutations, log={log}")
+          f"{cycles[0]}..{cycles[-1]}, FB1 {dict(counts)}, "
+          f"{rejected} rejected mutations, log={log}")
 
 
 if __name__ == "__main__":

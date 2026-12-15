@@ -63,6 +63,14 @@ jobs:
           cases = report.findall("testcase")
           if not cases or any(t.get("status") != "run" or t.find("skipped") is not None for t in cases):
               raise SystemExit("empty or skipped tests")
+          required = {"telemetry.encoder", "telemetry.vectors", "telemetry.e2e",
+                      "telemetry.protocol", "telemetry.capture", "telemetry.analysis",
+                      "telemetry.session", "commissioning.calibration", "commissioning.hardware",
+                      "chassis.slow-uart", "chassis.short-write", "mock_off_events",
+                      "mock_off_limits", "sensing.overdue"}
+          missing = required.difference(t.get("name") for t in cases)
+          if missing:
+              raise SystemExit(f"missing V1.1 tests: {sorted(missing)}")
           print(len(cases), "tests completed")
           PY
 

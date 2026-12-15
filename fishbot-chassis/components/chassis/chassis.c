@@ -3,6 +3,7 @@
  * \brief One-shot startup, optional CPU0 service and slow diagnostics.
  */
 #include "chassis_internal.h"
+#include "diagnostics.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -12,7 +13,7 @@
 #include "fishbot/sensing.h"
 #include "profile.h"
 
-static TaskHandle_t s_worker;
+static TaskHandle_t s_worker, s_service;
 
 /** \brief Own the shared bus for life. IMU traffic precedes every OLED step. */
 static void service(void* arg) {
@@ -45,10 +46,7 @@ static void service(void* arg) {
 /** \brief Read only published data. Never perform I/O on the control core. */
 static void diagnostics(void* arg) {
     (void)arg;
-    for (;;) {
-        fb_chassis_report(s_worker);
-        vTaskDelay(pdMS_TO_TICKS(1000));
-    }
+    fb_chassis_diagnostics(s_worker, s_service);
 }
 
 void fb_chassis_start(void) {
@@ -56,6 +54,7 @@ void fb_chassis_start(void) {
     if (s_entered)
         return;
     s_entered = true;
+    fb_drive_set_observer(fb_chassis_off_event);
     if (!fb_board_open()) {
         bool closed = fb_board_close();
         fb_chassis_boot(FB_DRIVE_FAILED);
@@ -80,9 +79,10 @@ void fb_chassis_start(void) {
     bool sensors = fb_sensors_open();
     bool prepared = drive && fb_chassis_prepare();
     bool serving = xTaskCreatePinnedToCore(service, "service", 6144, NULL, 4,
-                                           NULL, 0) == pdPASS;
+                                           &s_service, 0) == pdPASS;
     bool released = false;
     if (!serving) {
+        s_service = NULL;
         released = fb_sensors_close();
         ESP_LOGE("sensing", "service unavailable, cleanup=%d", released);
     }
@@ -108,6 +108,7 @@ void fb_chassis_start(void) {
                  "off_mask=%u",
                  closed, evidence.cleanup_failed, evidence.off_failed_mask);
     }
+    fb_chassis_identify();
     if (xTaskCreatePinnedToCore(diagnostics, "diagnostics", 3072, NULL, 2, NULL,
                                 0) != pdPASS)
         ESP_LOGE("chassis", "periodic diagnostics unavailable");

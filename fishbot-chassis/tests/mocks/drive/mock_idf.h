@@ -37,6 +37,8 @@ enum {
     MCPWM_GEN_ACTION_LOW
 };
 
+enum { FB_FIRST_ERROR = -1, FB_SECOND_ERROR = 0x102 };
+
 typedef struct {
     unsigned calls, fail_at, second_failure, owned;
     unsigned force_calls, release_calls, low_mask, enabled_outputs;
@@ -46,6 +48,7 @@ typedef struct {
 } fb_mock_t;
 
 extern fb_mock_t fb_mock;
+void fb_mock_board_limits(void);
 #define GPIO_IS_VALID_GPIO(pin)                                                \
     ((pin) > 0 && (pin) < 49 && (unsigned)(pin) != fb_mock.invalid_gpio)
 #define GPIO_IS_VALID_OUTPUT_GPIO(pin)                                         \

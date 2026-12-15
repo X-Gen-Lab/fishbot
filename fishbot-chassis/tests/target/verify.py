@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from brownout import require, verify_path
 
 APP = "fishbot_chassis"
+VERSION = "1.1.0"
 BOOT = "bootloader/bootloader.bin"
 TABLE = "partition_table/partition-table.bin"
 FLASH = {"0x0": BOOT, "0x8000": TABLE, "0x10000": APP + ".bin"}
@@ -31,7 +32,8 @@ GRAPH = {
     "control": ("common motion", ""),
     "panel": ("common", "board esp_timer freertos log"),
     "chassis": ("common", "board drive sensing control motion panel freertos "
-                "esp_timer esp_system esp_app_format heap log"),
+                "esp_timer esp_system esp_app_format heap log esp_hw_support "
+                "mbedtls"),
     "main": ("", "chassis"),
 }
 
@@ -44,7 +46,7 @@ def graph(desc, root, build):
     idf = Path(os.environ["IDF_PATH"]).resolve()
     compiler = Path(shutil.which("xtensa-esp32s3-elf-gcc")).resolve()
     for k, value in {
-        "target": "esp32s3", "project_name": APP, "project_version": "1.0.0",
+        "target": "esp32s3", "project_name": APP, "project_version": VERSION,
         "git_revision": "v6.1.1", "project_path": str(root),
         "build_dir": str(build), "idf_path": str(idf),
         "config_file": str(root / "sdkconfig")
@@ -162,7 +164,7 @@ def image(data, boot=False):
 
 def application(data, elf, commit, profile):
     require(data[32:36] == b"2T\xcd\xab" and
-            data[48:80].rstrip(b"\0") == b"1.0.0" and
+            data[48:80].rstrip(b"\0") == VERSION.encode() and
             data[80:112].rstrip(b"\0") == APP.encode() and
             data[144:176].rstrip(b"\0") == b"v6.1.1" and
             data[176:208] == sha256(elf).digest(), "invalid app descriptor")
@@ -189,6 +191,8 @@ def regenerate(build):
 def interlock(symbols, write, policy):
     required = set("""
         app_main fb_chassis_worker fb_control_step fb_plan_step fb_estimate_step
+        fb_chassis_health fb_chassis_next_event fb_telemetry_identity
+        fb_telemetry_sample fb_telemetry_health fb_telemetry_event
         fb_board_open fb_drive_off fb_drive_write fb_drive_accept_duty
         fb_panel_draw fb_sensors_step mcpwm_new_timer pcnt_new_unit
         adc_oneshot_read i2c_master_transmit_receive rmt_new_rx_channel

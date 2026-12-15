@@ -43,10 +43,16 @@ def reject(test, source, original, replacement, expected):
 if __name__ == "__main__":
     reject("mock_observe", "observe.c", "return duty == 0.0;",
            "return duty <= 1.0;", "!fb_drive_write(NULL, i, rejected[j])")
-    reject("mock_drive", "drive.c", "if (!low(i))\n            ok = false;",
-           "if (!low(i)) { record_off_failure(); return false; }",
+    reject("mock_drive", "drive.c", "failed |= 1u << i;",
+           "failed |= 1u << i; break;",
            "fb_mock.force_calls == 8")
     reject("mock_drive", "drive.c", "fabs(duty) * FB_DUTY_TICKS",
            "fabs(duty) * 499", "fb_mock.ticks[i] == 75")
     reject("mock_drive", "drive.c", "esp_rom_delay_us(2000000u / FB_PWM_HZ);",
            "(void)0;", "fb_mock.now - before_close == 4000")
+    reject("mock_off_events", "drive.c", "failed |= 1u << i;",
+           "failed = 1u << i;", "event.mask == mask")
+    reject("mock_off_events", "drive.c", "if (!failed)\n                first",
+           "if (error != ESP_OK)\n                first", "event.error == error")
+    reject("mock_off_events", "drive.c", "(failed || *retry)",
+           "(failed && !*retry)", "s_read < s_count")

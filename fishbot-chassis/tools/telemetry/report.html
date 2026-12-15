@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';
+    style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>FishBot · 底盘波形记录</title>
+<style>
+:root {
+    color-scheme: dark;
+    --ground: #0a141a;
+    --panel: #101e26;
+    --line: #273b44;
+    --ink: #e0ecef;
+    --dim: #9db6c0;
+    --cyan: #62ecd3;
+    --amber: #ffb973;
+    --red: #ff8987;
+    --mono: "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body {
+    margin: 0 auto;
+    padding: 0 4vw 3rem;
+    max-width: 1580px;
+    font: 14px/1.55 "Microsoft YaHei UI", "PingFang SC", sans-serif;
+    color: var(--ink);
+    background: var(--ground);
+    font-variant-numeric: tabular-nums;
+}
+header, .row, nav, .trace, .toolbar, .tools, .identity {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+header, .trace, .identity, .toolbar { justify-content: space-between; }
+header { padding: 26px 0 14px; }
+.mark {
+    font: bold 14px var(--mono);
+    letter-spacing: .14em;
+    color: var(--cyan);
+}
+.mark svg { vertical-align: middle; margin-right: 10px; }
+.tag, small, .muted, .identity { font-size: 12px; color: var(--dim); }
+.tag, .identity, output, table, .number, #counter { font-family: var(--mono); }
+.tag { letter-spacing: .04em; }
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: clamp(22px, 2vw, 32px); letter-spacing: .04em; }
+h2 { font-size: 16px; margin: 20px 0 8px; }
+h3 { font-size: 14px; font-weight: 550; }
+.identity { margin: 0 0 16px; overflow-wrap: anywhere; }
+button, select {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    color: var(--ink);
+    font: inherit;
+    border-radius: 5px;
+    padding: 6px 11px;
+    cursor: pointer;
+}
+button:focus-visible, button:hover, select:hover {
+    border-color: var(--cyan);
+    color: var(--cyan);
+}
+button:disabled { opacity: .5; cursor: default; }
+#stats { display: grid; grid-template-columns: repeat(6, 1fr); }
+#stats > div {
+    padding: 13px clamp(9px, 1.5vw, 22px);
+    border: 1px solid var(--line);
+    border-width: 1px 1px 1px 0;
+    background: var(--panel);
+}
+#stats > div:first-child { border-left-width: 1px; }
+.number {
+    display: block;
+    font-size: clamp(18px, 2vw, 30px);
+    line-height: 1.4;
+}
+.warn { color: var(--amber); }
+#notice { margin: 9px 0; }
+nav { border-bottom: 1px solid var(--line); gap: 0; }
+nav button {
+    padding: 11px 16px;
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+}
+nav button[aria-pressed=true] {
+    border-color: var(--cyan);
+    color: var(--cyan);
+    background: #14302f;
+}
+.toolbar { padding: 12px 0; }
+.tools { gap: 5px; font-size: 13px; }
+#play { color: var(--cyan); }
+#seek { width: 100%; margin: 0; accent-color: var(--cyan); }
+#cursor { overflow-wrap: anywhere; }
+#quality { color: var(--amber); font-family: var(--mono); }
+.plot {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    padding: 12px 12px 4px;
+    margin: 10px 0;
+    border-radius: 6px;
+}
+.legend {
+    font: 12px var(--mono);
+    border: 1px solid transparent;
+    padding: 4px;
+    color: var(--series);
+}
+.legend::before { content: "━ "; }
+.legend[aria-pressed=false] { opacity: .52; text-decoration: line-through; }
+canvas {
+    width: 100%;
+    height: 168px;
+    display: block;
+    cursor: crosshair;
+    touch-action: pan-y;
+}
+.empty { padding: 36px 0; text-align: center; color: var(--dim); }
+.scroll { max-height: 330px; overflow: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td {
+    padding: 7px 11px;
+    border-bottom: 1px solid var(--line);
+    text-align: right;
+    white-space: nowrap;
+}
+th:first-child, td:first-child, #events td { text-align: left; }
+th { position: sticky; top: 0; background: var(--panel); color: var(--dim); }
+tbody tr:hover { background: #142e36; }
+td button { font: inherit; color: var(--cyan); }
+footer { padding: 18px 0 0; line-height: 1.8; }
+@media (max-width: 900px) {
+    #stats { grid-template-columns: repeat(3, 1fr); }
+    #stats > div { border-width: 1px; }
+    nav button { padding: 9px; }
+}
+@media (max-width: 520px) {
+    body { padding: 0 12px 22px; }
+    #stats { grid-template-columns: repeat(2, 1fr); }
+    .row, .trace { gap: 3px; }
+    .tools { font-size: 12px; }
+    .tools button, select { padding: 6px; }
+    .plot { padding: 8px 5px 2px; }
+}
+</style>
+<header>
+    <div>
+        <div class="mark">
+            <svg width="42" height="18" viewBox="0 0 42 18" aria-hidden="true">
+                <path fill="none" stroke="currentColor" stroke-width="2"
+                    d="M0 10h9l4 -6l5 11l5 -12l4 7h5l8 -6v11l-8 -5"/>
+            </svg>FISHBOT <span class="tag">/ CHASSIS 1.1</span>
+        </div>
+        <h1>底盘波形记录</h1>
+    </div>
+    <div class="row">
+        <span class="tag">离线回放 · 只读</span>
+        <select id="segment" aria-label="切换记录段"></select>
+    </div>
+</header>
+<noscript>请启用浏览器脚本，或直接打开同目录中的 CSV 和 metrics.json。</noscript>
+<div class="identity" id="identity"></div>
+<main>
+    <section id="stats" aria-label="记录概览"></section>
+    <p class="warn" id="notice"></p>
+    <nav id="nav" aria-label="选择信号"></nav>
+    <div class="toolbar">
+        <div class="tools">
+            <button id="back" aria-label="上一条">◀</button>
+            <button id="play">播放</button>
+            <button id="next" aria-label="下一条">▶</button>
+            <select id="speed" aria-label="回放速度">
+                <option value=".25">¼ ×</option>
+                <option value=".5">½ ×</option>
+                <option selected value="1">1 ×</option>
+                <option value="2">2 ×</option>
+                <option value="4">4 ×</option>
+            </select>
+            <button id="zoom">放大</button>
+            <button id="all">全段</button>
+            <button id="first">首故障 ±1 秒</button>
+        </div>
+        <span id="counter" class="muted"></span>
+    </div>
+    <input type="range" min="0" value="0" id="seek" aria-label="记录游标">
+    <div id="cursor">
+        <output id="position"></output> <span id="quality"></span>
+    </div>
+    <div id="charts"></div>
+    <p class="muted" id="note"></p>
+    <section>
+        <h2>本段统计 <small>显示缩放不改变统计窗口</small></h2>
+        <div class="scroll" id="metrics"></div>
+    </section>
+    <section>
+        <h2>事件与状态变化 <small id="eventCount"></small></h2>
+        <div class="scroll" id="events"></div>
+    </section>
+</main>
+<footer class="muted">
+    图中横轴为设备单调时间，红线标出数据中断或异常。选择图例可隐藏重合信号。
+    用方向键逐条检查，原始偏移以 raw.bin 文件起点为零。<br>
+    控制与 IMU 为约 20 Hz 抽样。设备分位数为自启动以来 100 µs 桶的排他上界。
+    设备软件关断确认不能证明物理停机。编码器按插座编号，IMU 按芯片轴序。
+</footer>
+<script type="application/json" id="data">__FISHBOT_DATA__</script>
+<script>__FISHBOT_SCRIPT__</script>
+</html>

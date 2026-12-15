@@ -3,3 +3,4 @@ clang-format==18.1.8
 gersemi==0.19.3
 tree-sitter==0.27.0
 tree-sitter-c==0.24.2
+pyserial==3.5

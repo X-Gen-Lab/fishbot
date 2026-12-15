@@ -4,6 +4,7 @@
 #ifndef FISHBOT_DRIVE_H
 #define FISHBOT_DRIVE_H
 
+#include "fishbot/off_event.h"
 #include "fishbot/types.h"
 
 #ifdef __cplusplus
@@ -24,6 +25,13 @@ typedef struct {
     int16_t applied_ticks[FB_WHEEL_COUNT];
     bool cleanup_failed; /* sticky even if a later close succeeds */
 } fb_drive_faults_t;
+
+/** \brief Install one observer for Board and Drive before Board opens.
+ *  \param[in] observer Startup owner supplies a boot-lifetime callback.
+ *  NULL, late and repeated registrations are ignored. Without an observer
+ *  all shutdown attempts still update the cumulative failure history.
+ */
+void fb_drive_set_observer(fb_off_observer_t observer);
 
 /** \brief Claim after Board opens and probe PCNT under force-low.
  *  \return False rejects handoff. Call close to retry pending cleanup.

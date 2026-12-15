@@ -14,6 +14,8 @@
 #include <stdio.h>
 
 typedef int esp_err_t;
+typedef int32_t psa_status_t;
+typedef uint32_t psa_algorithm_t;
 typedef pthread_mutex_t portMUX_TYPE;
 typedef void* TaskHandle_t;
 typedef void* esp_timer_handle_t;
@@ -31,17 +33,26 @@ typedef struct {
 } esp_app_desc_t;
 
 enum { ESP_OK, ESP_TIMER_TASK, MALLOC_CAP_INTERNAL, pdPASS, pdTRUE };
+enum { PSA_SUCCESS = 0, PSA_ALG_SHA_256 = 0x02000009 };
 #define portMAX_DELAY                UINT32_MAX
 #define portMUX_INITIALIZER_UNLOCKED PTHREAD_MUTEX_INITIALIZER
 #define pdMS_TO_TICKS(ms)            (ms)
 #define ESP_LOGE(tag, ...)           fb_test_log(tag, __VA_ARGS__)
 #define ESP_LOGI(tag, ...)           fb_test_log(tag, __VA_ARGS__)
 #define ESP_LOGW(tag, ...)           fb_test_log(tag, __VA_ARGS__)
-#define portENTER_CRITICAL(lock)     assert(pthread_mutex_lock(lock) == 0)
-#define portEXIT_CRITICAL(lock)      assert(pthread_mutex_unlock(lock) == 0)
+#define portENTER_CRITICAL(lock)     fb_test_enter(lock)
+#define portEXIT_CRITICAL(lock)      fb_test_leave(lock)
 
+void fb_test_enter(portMUX_TYPE* lock);
+void fb_test_leave(portMUX_TYPE* lock);
 void fb_test_log(const char* tag, const char* format, ...);
 const esp_app_desc_t* esp_app_get_description(void);
+esp_err_t esp_efuse_mac_get_default(uint8_t* mac);
+uint32_t esp_random(void);
+psa_status_t psa_crypto_init(void);
+psa_status_t psa_hash_compute(psa_algorithm_t alg, const uint8_t* input,
+                              size_t n, uint8_t* hash, size_t cap,
+                              size_t* size);
 int xTaskCreatePinnedToCore(void (*task)(void*), const char* name, int stack,
                             void* arg, int priority, TaskHandle_t* handle,
                             int cpu);

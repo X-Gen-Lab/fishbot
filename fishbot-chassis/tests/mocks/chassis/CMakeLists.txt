@@ -16,8 +16,11 @@ foreach(
         esp_heap_caps
         esp_app_desc
         esp_log
+        esp_mac
+        esp_random
         freertos/FreeRTOS
         freertos/task
+        psa/crypto
 )
     file(
         GENERATE OUTPUT
@@ -28,13 +31,21 @@ endforeach()
 add_executable(
     startup_test
     startup_test.c
+    diagnostics_test.c
     "${FB_ROOT}/main/main.c"
     "${chassis}/chassis.c"
     "${chassis}/control_loop.c"
+    "${chassis}/diagnostics.c"
+    "${chassis}/events.c"
     "${chassis}/snapshot.c"
+    "${chassis}/telemetry.c"
     "${chassis}/mailbox.c"
     "${chassis}/mapping.c"
     "${FB_ROOT}/components/panel/ssd1306.c"
+)
+set_source_files_properties(
+    "${chassis}/diagnostics.c"
+    PROPERTIES COMPILE_DEFINITIONS fwrite=fb_test_write
 )
 target_include_directories(
     startup_test
@@ -49,7 +60,7 @@ target_include_directories(
 )
 target_link_libraries(
     startup_test
-    PRIVATE fb_config control panel_host Threads::Threads
+    PRIVATE fb_config control sensing panel_host Threads::Threads
 )
 foreach(
     fault
@@ -91,6 +102,27 @@ foreach(
         slow-sensors
         late-callback
         histogram
+        event-ring
+        event-domains
+        sensor-events
+        late-retry
+        zero
+        missing0
+        missing1
+        missing2
+        missing3
+        missing4
+        stale
+        backlog
+        retries
+        overflow
+        wrap
+        sensor
+        slow-uart
+        short-write
+        missing-id
+        hash-init
+        hash-failed
 )
     add_test(NAME chassis.${fault} COMMAND startup_test ${fault})
     set_tests_properties(chassis.${fault} PROPERTIES LABELS mock TIMEOUT 15)
@@ -98,7 +130,7 @@ endforeach()
 foreach(
     test
     IN
-    ITEMS mailbox session race renew withdraw emergency
+    ITEMS mailbox session race renew withdraw emergency publish-overlap
 )
     add_test(NAME chassis.${test} COMMAND startup_test ${test})
     set_tests_properties(chassis.${test} PROPERTIES LABELS host TIMEOUT 30)

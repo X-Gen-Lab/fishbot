@@ -26,6 +26,13 @@ static int fail(void) {
            fb_mock.calls == fb_mock.second_failure;
 }
 
+/** \brief Distinguish the first SDK error from any later error in a group. */
+static int attempt(void) {
+    if (!fail())
+        return ESP_OK;
+    return fb_mock.calls == fb_mock.fail_at ? FB_FIRST_ERROR : FB_SECOND_ERROR;
+}
+
 static int allocate(int kind, fb_resource_t* out) {
     assert(out && !*out && fb_mock.owned < 36);
     if (fail())
@@ -65,8 +72,9 @@ int fb_mock_state(fb_resource_t h, int kind, int from, int to) {
 
 int gpio_set_level(int pin, unsigned level) {
     assert(pin > 0 && pin <= 48 && (!level || pin == 48));
-    if (fail())
-        return 1;
+    int error = attempt();
+    if (error)
+        return error;
     s_latch_low[pin] = !level;
     if (pin == 48)
         fb_mock.led = (int)level;
@@ -76,7 +84,7 @@ int gpio_set_level(int pin, unsigned level) {
 int gpio_set_direction(int pin, int mode) {
     assert(pin > 0 && pin <= 48 && s_latch_low[pin]);
     assert(mode == GPIO_MODE_OUTPUT);
-    return fail();
+    return attempt();
 }
 
 int64_t esp_timer_get_time(void) {
@@ -256,8 +264,9 @@ int mcpwm_generator_set_force_level(fb_resource_t h, int level, bool hold) {
         ++fb_mock.release_calls;
         assert(!(fb_mock.enabled_outputs & (1u << (h->index ^ 1u))));
     }
-    if (fail())
-        return 1;
+    int error = attempt();
+    if (error)
+        return error;
     if (level)
         fb_mock.enabled_outputs |= mask;
     else

@@ -24,18 +24,19 @@ bool fb_six_axis(fb_imu_kind_t kind, const uint8_t* frame, unsigned size,
     for (int i = 0; i < 3; ++i) {
         int k = 2 * i;
         if (kind == FB_MPU6050 && size == 14) {
-            out->accel[i] =
-                signed_word(frame[k], frame[k + 1]) * (9.80665f / 16384);
-            out->gyro[i] =
-                signed_word(frame[k + 8], frame[k + 9]) * (rad / 131);
+            out->accel_raw[i] = signed_word(frame[k], frame[k + 1]);
+            out->gyro_raw[i] = signed_word(frame[k + 8], frame[k + 9]);
+            out->accel[i] = out->accel_raw[i] * (9.80665f / 16384);
+            out->gyro[i] = out->gyro_raw[i] * (rad / 131);
         } else if (kind == FB_LSM6DS3TR_C && size == 12) {
-            out->accel[i] = signed_word(frame[k + 7], frame[k + 6]) *
-                            (0.000061f * 9.80665f);
-            out->gyro[i] =
-                signed_word(frame[k + 1], frame[k]) * (0.00875f * rad);
+            out->accel_raw[i] = signed_word(frame[k + 7], frame[k + 6]);
+            out->gyro_raw[i] = signed_word(frame[k + 1], frame[k]);
+            out->accel[i] = out->accel_raw[i] * (0.000061f * 9.80665f);
+            out->gyro[i] = out->gyro_raw[i] * (0.00875f * rad);
         } else
             return false;
     }
+    out->raw_valid |= FB_RAW_IMU;
     return true;
 }
 

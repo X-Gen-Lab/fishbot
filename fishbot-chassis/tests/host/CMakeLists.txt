@@ -65,3 +65,48 @@ add_test(
     COMMAND "${PYTHON}" -B "${FB_ROOT}/tests/acceptance/check_bench.py"
 )
 set_tests_properties(config acceptance PROPERTIES LABELS host)
+
+set(accept "${FB_ROOT}/tests/acceptance")
+add_executable(
+    encoder_test
+    "${accept}/telemetry/encoder_test.c"
+    "${src}/chassis/telemetry.c"
+)
+target_include_directories(encoder_test PRIVATE "${src}/chassis")
+target_link_libraries(encoder_test PRIVATE common m)
+add_test(NAME telemetry.encoder COMMAND encoder_test)
+add_test(
+    NAME telemetry.vectors
+    COMMAND
+        "${PYTHON}" -B "${accept}/telemetry/check_vectors.py"
+        "$<TARGET_FILE:encoder_test>"
+)
+add_test(
+    NAME telemetry.e2e
+    COMMAND
+        "${PYTHON}" -B "${accept}/telemetry/test_e2e.py"
+        "$<TARGET_FILE:startup_test>"
+)
+foreach(test protocol capture analysis session)
+    add_test(
+        NAME telemetry.${test}
+        COMMAND "${PYTHON}" -B "${accept}/telemetry/test_${test}.py"
+    )
+    set_tests_properties(telemetry.${test} PROPERTIES LABELS host TIMEOUT 90)
+endforeach()
+add_test(
+    NAME commissioning.calibration
+    COMMAND "${PYTHON}" -B "${accept}/calibration/test_calibration.py"
+)
+add_test(
+    NAME commissioning.hardware
+    COMMAND "${PYTHON}" -B "${accept}/hardware/check_hardware.py"
+)
+set_tests_properties(
+    telemetry.encoder
+    telemetry.vectors
+    commissioning.calibration
+    commissioning.hardware
+    PROPERTIES LABELS host TIMEOUT 90
+)
+set_tests_properties(telemetry.e2e PROPERTIES LABELS mock TIMEOUT 90)

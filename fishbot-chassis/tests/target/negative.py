@@ -1,6 +1,7 @@
 """Corrupt one observation at a time, in memory, never the native build."""
 import argparse
 from copy import deepcopy
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -31,6 +32,8 @@ def exercise(build):
     bad["build_component_info"]["control"]["priv_reqs"].append("drive")
     reject("back edge", "dependency contract", v.graph, bad, root, build)
     reject("wrong chip", "target", v.graph, dict(desc, target="esp32"), root, build)
+    reject("old project", "project_version", v.graph,
+           dict(desc, project_version="1.0.0"), root, build)
 
     commands = read("compile_commands.json")
     link = (build / f"{v.APP}.map").read_text()
@@ -47,6 +50,10 @@ def exercise(build):
            link.replace("observe.c.obj", "substitute.c.obj"))
     missing = [e for e in commands if not e["file"].endswith("/drive/observe.c")]
     reject("missing compilation", "compile database", v.units, missing, sources,
+           build, link)
+    missing = [e for e in commands
+               if not e["file"].endswith("/chassis/telemetry.c")]
+    reject("missing encoder", "compile database", v.units, missing, sources,
            build, link)
 
     defaults = sum(((root / f"sdkconfig.defaults{suffix}").read_text().splitlines()
@@ -77,6 +84,11 @@ def exercise(build):
     stamp = re.search(r'#define FB_SOURCE_COMMIT "([^"]+)"', header)[1]
     v.image(app)
     v.application(app, elf.read_bytes(), stamp, profile)
+    old = app[:48] + b"1.0.0" + app[53:-32]
+    old += sha256(old).digest()
+    v.image(old)
+    reject("old firmware", "descriptor", v.application, old, elf.read_bytes(),
+           stamp, profile)
     reject("corrupt image", "digest", v.image, app[:-1])
     reject("app budget", "image size", v.image, app.ljust(0x180001, b"\0"))
     reject("ELF identity", "descriptor", v.application, app, b"other", stamp, profile)
@@ -88,6 +100,8 @@ def exercise(build):
     write, policy = (v.run("xtensa-esp-elf-objdump", "--disassemble=" + name, elf)
                      for name in ("fb_drive_write", "fb_drive_accept_duty"))
     v.interlock(names, write, policy)
+    reject("missing events", "missing symbols", v.interlock,
+           names - {"fb_telemetry_event"}, write, policy)
     reject("gate reference", "interlock", v.interlock, names,
            write.replace("fb_drive_accept_duty", "other"), policy)
     reject("unused gate", "interlock", v.interlock, names,

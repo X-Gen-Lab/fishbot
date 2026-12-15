@@ -25,6 +25,15 @@ static i2c_master_bus_handle_t s_bus;
 static i2c_master_dev_handle_t s_devices[FB_DEVICE_COUNT];
 static bool s_open, s_drive, s_led, s_closing;
 static fb_board_off_history_t s_off;
+static fb_off_observer_t s_observer;
+static bool s_retry;
+
+bool fb_board_set_off_observer(fb_off_observer_t observer) {
+    if (!observer || s_observer || s_open || s_closing)
+        return false;
+    s_observer = observer;
+    return true;
+}
 
 /** \brief Check both GPIO capability and exclusive ownership before use. */
 static bool reserve(uint64_t* pins, int pin, bool output) {
@@ -54,20 +63,30 @@ static bool valid_routes(void) {
 }
 
 /** \brief Preload the output latch before routing it to the pad. */
-static bool low(int pin) {
-    return gpio_set_level(pin, 0) == ESP_OK &&
-           gpio_set_direction(pin, GPIO_MODE_OUTPUT) == ESP_OK;
+static int low(int pin) {
+    int error = gpio_set_level(pin, 0);
+    return error == ESP_OK ? gpio_set_direction(pin, GPIO_MODE_OUTPUT) : error;
 }
 
-static bool bridges_low(void) {
+static bool bridges_low(uint8_t phase) {
     unsigned failed = 0;
-    for (unsigned i = 0; i < FB_WHEEL_COUNT; ++i)
-        for (unsigned j = 0; j < 2; ++j)
-            if (!low(s_motor[i][j]))
+    int first = ESP_OK;
+    for (unsigned i = 0; i < FB_WHEEL_COUNT; ++i) {
+        for (unsigned j = 0; j < 2; ++j) {
+            int error = low(s_motor[i][j]);
+            if (error != ESP_OK) {
+                if (!failed)
+                    first = error;
                 failed |= 1u << i;
+            }
+        }
+    }
     s_off.failed_mask |= failed;
     if (failed && s_off.failures != UINT32_MAX)
         ++s_off.failures;
+    if (s_observer && (failed || s_retry))
+        s_observer(phase, (uint8_t)failed, first);
+    s_retry = failed != 0;
     return failed == 0;
 }
 
@@ -114,11 +133,11 @@ bool fb_board_open(void) {
     if (s_open || s_closing || !valid_routes())
         return false;
     s_closing = true;
-    if (!bridges_low())
+    if (!bridges_low(FB_OFF_BOARD_OPEN))
         return false;
     if (!open_bus() && !close_bus())
         return false;
-    s_led = low(FB_LED_PIN);
+    s_led = low(FB_LED_PIN) == ESP_OK;
     s_closing = false;
     s_open = true;
     return true;
@@ -131,7 +150,7 @@ bool fb_board_close(void) {
         return true;
     s_open = false;
     s_closing = true;
-    bool idle = bridges_low();
+    bool idle = bridges_low(FB_OFF_BOARD_CLOSE);
     if (s_led && gpio_set_level(FB_LED_PIN, 0) != ESP_OK)
         return false;
     s_led = false;
@@ -149,7 +168,7 @@ const int (*fb_board_claim_drive(void))[4] {
 }
 
 bool fb_board_release_drive(void) {
-    if (!s_drive || !bridges_low())
+    if (!s_drive || !bridges_low(FB_OFF_BOARD_RELEASE))
         return false;
     s_drive = false;
     return true;

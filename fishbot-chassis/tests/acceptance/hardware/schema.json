@@ -1,0 +1,238 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["schema_version", "device", "serial", "items"],
+    "properties": {
+        "schema_version": {"const": 1},
+        "device": {"$ref": "#/definitions/device"},
+        "serial": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["capture_id", "file", "items"],
+                "properties": {
+                    "capture_id": {"$ref": "#/definitions/text"},
+                    "file": {"$ref": "#/definitions/file"},
+                    "items": {
+                        "type": "array",
+                        "uniqueItems": true,
+                        "items": {"$ref": "#/definitions/id"}
+                    }
+                }
+            }
+        },
+        "items": {
+            "type": "object",
+            "propertyNames": {"$ref": "#/definitions/id"},
+            "minProperties": 12,
+            "additionalProperties": {"$ref": "#/definitions/item"}
+        }
+    },
+    "definitions": {
+        "id": {
+            "enum": ["H01", "H02", "H03a", "H03b", "H04", "H05",
+                     "H06", "H07", "H08", "H09", "H10", "H11"]
+        },
+        "text": {"type": "string", "pattern": "^\\S(.*\\S)?$", "not": {
+            "pattern": "[\\u0000-\\u001f]"
+        }},
+        "decimal": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,17})(\\.[0-9]{1,18})?$"
+        },
+        "utc": {
+            "type": "string",
+            "pattern": "^[0-9]{4}(-[0-9]{2}){2}T[0-9]{2}(:[0-9]{2}){2}Z$"
+        },
+        "digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "file": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "sha256"],
+            "properties": {
+                "path": {"$ref": "#/definitions/text"},
+                "sha256": {"$ref": "#/definitions/digest"}
+            }
+        },
+        "device": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["id", "revision", "git", "config_sha256",
+                         "image_sha256"],
+            "properties": {
+                "id": {"$ref": "#/definitions/text"},
+                "revision": {"$ref": "#/definitions/text"},
+                "git": {"type": "string", "pattern": "^[a-f0-9]{40}$"},
+                "config_sha256": {"$ref": "#/definitions/digest"},
+                "image_sha256": {"$ref": "#/definitions/digest"}
+            }
+        },
+        "item": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["plan", "run", "review"],
+            "properties": {
+                "plan": {"$ref": "#/definitions/plan"},
+                "run": {"$ref": "#/definitions/run"},
+                "review": {"$ref": "#/definitions/review"}
+            }
+        },
+        "plan": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["operator", "reviewer", "frozen_at", "conditions",
+                         "load", "sync", "coverage", "stop", "trials",
+                         "source", "references", "limits", "motion"],
+            "properties": {
+                "operator": {"$ref": "#/definitions/text"},
+                "reviewer": {"$ref": "#/definitions/text"},
+                "frozen_at": {"$ref": "#/definitions/utc"},
+                "conditions": {"$ref": "#/definitions/text"},
+                "load": {"$ref": "#/definitions/text"},
+                "sync": {"$ref": "#/definitions/text"},
+                "coverage": {"$ref": "#/definitions/text"},
+                "stop": {"$ref": "#/definitions/text"},
+                "trials": {"type": "integer", "minimum": 1},
+                "source": {
+                    "type": ["object", "null"],
+                    "additionalProperties": false,
+                    "required": ["kind", "version", "file"],
+                    "properties": {
+                        "kind": {"enum": ["specification", "independent_test"]},
+                        "version": {"$ref": "#/definitions/text"},
+                        "file": {"$ref": "#/definitions/file"}
+                    }
+                },
+                "references": {
+                    "type": "object",
+                    "additionalProperties": {"$ref": "#/definitions/reference"}
+                },
+                "limits": {
+                    "type": "object",
+                    "additionalProperties": {"$ref": "#/definitions/limit"}
+                },
+                "motion": {
+                    "type": ["object", "null"],
+                    "additionalProperties": false,
+                    "required": ["path", "envelope", "timeout_ms", "link_loss"],
+                    "properties": {
+                        "path": {"$ref": "#/definitions/text"},
+                        "envelope": {"$ref": "#/definitions/text"},
+                        "timeout_ms": {"type": "integer", "minimum": 1},
+                        "link_loss": {"const": "abort"}
+                    }
+                },
+                "t07": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["targets_mps", "resolution_mps",
+                                 "speed_uncertainty_mps"],
+                    "properties": {
+                        "targets_mps": {
+                            "type": "array",
+                            "minItems": 2,
+                            "uniqueItems": true,
+                            "items": {"$ref": "#/definitions/target"}
+                        },
+                        "resolution_mps": {"$ref": "#/definitions/decimal"},
+                        "speed_uncertainty_mps": {
+                            "$ref": "#/definitions/decimal"
+                        }
+                    }
+                },
+                "t08": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["distance_uncertainty_m",
+                                 "yaw_uncertainty_deg"],
+                    "properties": {
+                        "distance_uncertainty_m": {
+                            "$ref": "#/definitions/decimal"
+                        },
+                        "yaw_uncertainty_deg": {
+                            "$ref": "#/definitions/decimal"
+                        }
+                    }
+                }
+            }
+        },
+        "target": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9][0-9]{0,17})(\\.[0-9]{1,18})?$"
+        },
+        "reference": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["instrument", "source", "valid_from", "valid_until"],
+            "properties": {
+                "instrument": {"$ref": "#/definitions/text"},
+                "source": {"$ref": "#/definitions/source"},
+                "valid_from": {"$ref": "#/definitions/utc"},
+                "valid_until": {"$ref": "#/definitions/utc"}
+            }
+        },
+        "source": {
+            "enum": ["external", "serial", "wheel", "mock", "sil", "qemu",
+                     "synthetic"]
+        },
+        "limit": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["unit", "value", "uncertainty"],
+            "properties": {
+                "unit": {"$ref": "#/definitions/text"},
+                "value": {
+                    "anyOf": [
+                        {"type": "null"}, {"$ref": "#/definitions/decimal"}
+                    ]
+                },
+                "uncertainty": {"$ref": "#/definitions/decimal"}
+            }
+        },
+        "run": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["device", "capture_id", "source", "plan_sha256",
+                         "started_at", "ended_at", "deviations", "raw",
+                         "measurements", "bench", "aborted"],
+            "properties": {
+                "device": {"$ref": "#/definitions/device"},
+                "capture_id": {"$ref": "#/definitions/text"},
+                "source": {"$ref": "#/definitions/source"},
+                "plan_sha256": {"$ref": "#/definitions/digest"},
+                "started_at": {"$ref": "#/definitions/utc"},
+                "ended_at": {"$ref": "#/definitions/utc"},
+                "deviations": {
+                    "type": "array",
+                    "items": {"$ref": "#/definitions/text"}
+                },
+                "raw": {
+                    "type": "object",
+                    "additionalProperties": {"$ref": "#/definitions/file"}
+                },
+                "measurements": {
+                    "anyOf": [{"type": "null"}, {"$ref": "#/definitions/file"}]
+                },
+                "bench": {
+                    "type": "object",
+                    "additionalProperties": {"$ref": "#/definitions/file"}
+                },
+                "aborted": {"type": "boolean"}
+            }
+        },
+        "review": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["by", "reviewed_at", "decision", "run_sha256", "note"],
+            "properties": {
+                "by": {"$ref": "#/definitions/text"},
+                "reviewed_at": {"$ref": "#/definitions/utc"},
+                "decision": {"enum": ["pending", "accepted", "rejected"]},
+                "run_sha256": {"$ref": "#/definitions/digest"},
+                "note": {"$ref": "#/definitions/text"}
+            }
+        }
+    }
+}

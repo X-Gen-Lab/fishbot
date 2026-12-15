@@ -4,6 +4,7 @@
 #ifndef FISHBOT_BOARD_H
 #define FISHBOT_BOARD_H
 
+#include "fishbot/off_event.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -11,6 +12,12 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/** \brief Drive startup only, before opening Board.
+ *  \param[in] observer Boot-lifetime GPIO shutdown observer.
+ *  \return False for NULL, duplicate registration or an active owner.
+ */
+bool fb_board_set_off_observer(fb_off_observer_t observer);
 
 /** \brief Validate routes and drive all bridge inputs low before other I/O.
  *  \return False rejects startup. I2C and LED availability are independent.

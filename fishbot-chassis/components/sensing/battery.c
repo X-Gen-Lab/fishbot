@@ -67,18 +67,30 @@ void fb_battery_poll(fb_readings_t* r, uint64_t now) {
     r->battery_us = now;
     ++r->battery_seq;
     r->battery_status = FB_BUS_ERROR;
+    r->raw_valid &= ~(FB_RAW_ADC | FB_RAW_ADC_MV | FB_RAW_UNFILTERED);
+    r->adc_raw = r->adc_mv = 0;
+    r->unfiltered_v = NAN;
     r->voltage_v = NAN;
-    if (adc_oneshot_read(s_unit, ADC_CHANNEL_3, &raw) != ESP_OK ||
-        adc_cali_raw_to_voltage(s_cal, raw, &mv) != ESP_OK) {
+    if (adc_oneshot_read(s_unit, ADC_CHANNEL_3, &raw) != ESP_OK) {
         s_filtered = NAN;
         return;
     }
+    r->adc_raw = raw;
+    r->raw_valid |= FB_RAW_ADC;
+    if (adc_cali_raw_to_voltage(s_cal, raw, &mv) != ESP_OK) {
+        s_filtered = NAN;
+        return;
+    }
+    r->adc_mv = mv;
+    r->raw_valid |= FB_RAW_ADC_MV;
     if (raw <= 0 || raw >= 4095 || mv <= 0 || mv > 3300) {
         r->battery_status = FB_OUT_OF_RANGE;
         s_filtered = NAN;
         return;
     }
     float estimate = (float)(mv * (FB_DIVIDER / 1000.0));
+    r->unfiltered_v = estimate;
+    r->raw_valid |= FB_RAW_UNFILTERED;
     s_filtered = isfinite(s_filtered)
                      ? s_filtered + 0.25f * (estimate - s_filtered)
                      : estimate;

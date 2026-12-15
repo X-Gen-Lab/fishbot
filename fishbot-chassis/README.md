@@ -1,15 +1,33 @@
-# FishBot Chassis V1.0
+# FishBot Chassis V1.1
 
 四驱 V2 底盘控制软件，采用 [X 型麦轮名义几何](docs/control.md)。
 控制域每 10 ms 采集四路正交计数，执行时间、反馈、授权检查与关断事务。
 服务域独占共享 I²C，采集六轴、声呐及电池电压，刷新状态 LED 和 SSD1306。
-诊断任务输出周期分布和首故障。
+诊断任务在原有文本旁输出结构化记录。PC 端可离线回放原始字节、查看波形、
+定位首故障和关断重试，并将测量与外部标定证据分开审核。
 
 **实机固件固定 Observe，commissioned=false，禁止实物运动。**
 本版按[上游调试记录](docs/migration.md)配置速度规划和 1 kHz MCPWM，
 没有手动驾驶入口。只有 Host 和 SIL 可以使用合成签收。
 M2 曾未起转，后续悬空复验未复现，原因仍不明。声呐异常和 GPIO3、46
 复位期间的电平仍须实物确认。
+
+## 从串口取得第一份报告
+
+从本目录运行，使用 Python 3.12。将示例端口换成实际端口，输出目录必须是仓外新目录。
+
+~~~bash
+python -m pip install -r requirements.txt
+python -B -m tools.telemetry ports
+python -B -m tools.telemetry capture --port COM5 --seconds 61 --out ../../run-a
+python -B -m tools.telemetry replay ../../run-a --chunk-size 1 --out ../../replay-a
+python -B tests/acceptance/calibration/calibrate.py inspect ../../run-a
+~~~
+
+打开采集目录的 `report.html` 查看波形，先检查 `quality.json` 和
+`manifest.json` 中的段、身份与缺口。回放从原始字节重新解析，不打开串口。
+若需要核对已部署固件、读回摘要和复测结果，使用[实机记录复核](docs/session.md)。
+仅有串口记录时，个体标定保持候选状态。
 
 ## 快速验证
 
@@ -41,6 +59,9 @@ ctest --test-dir build-host --output-on-failure --no-tests=error
 | 许可、停止、截止与首故障 | [安全](docs/safety.md) |
 | OLED 像素、页面和发送调度 | [面板](docs/panel.md) |
 | 复验、故障注入及工件归档 | [验证](docs/verification.md) · [构建](docs/build.md) |
+| 采集与分析 | [协议与向量](docs/telemetry.md) · [采集及回放](docs/capture.md) · [指标与图表](docs/analysis.md) |
+| 设备标定和实物证据 | [标定工具](tests/acceptance/calibration/) · [硬件验收矩阵](docs/hardware_acceptance.md) |
+| V1.1 的 AI 开发、真机闭环与独立复验 | [执行方案](docs/v1_1_plan.md) |
 | 参考修订和范围变化 | [迁移](docs/migration.md) |
 
 发布资格按同一提交的独立证据审查，不能由 README、构建通过或单条 CI 结果代替。

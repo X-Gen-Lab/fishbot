@@ -52,6 +52,13 @@ static fb_group_t s_groups[2];
 static const int (*s_pins)[4];
 static fb_drive_faults_t s_faults;
 static bool s_live, s_interlocked;
+static fb_off_observer_t s_observer;
+static bool s_pwm_retry, s_restore_retry;
+
+void fb_drive_set_observer(fb_off_observer_t observer) {
+    if (fb_board_set_off_observer(observer))
+        s_observer = observer;
+}
 
 fb_drive_faults_t fb_drive_faults(void) {
     fb_board_off_history_t gpio = fb_board_off_history();
@@ -64,53 +71,67 @@ fb_drive_faults_t fb_drive_faults(void) {
     return result;
 }
 
-/** \brief Attempt both inputs, even with a partially acquired connector. */
-static bool low(unsigned i) {
-    fb_motor_t* motor = &s_motors[i];
-    bool ok = true;
-    for (unsigned j = 0; j < 2; ++j) {
-        if (motor->gen[j] &&
-            mcpwm_generator_set_force_level(motor->gen[j], 0, true) != ESP_OK)
-            ok = false;
+/** \brief Group results by attempt, independently of earlier failed bits.
+ *  A successful PWM sweep does not resolve a pending GPIO restore.
+ */
+static void record_off(uint8_t phase, unsigned failed, int first) {
+    bool* retry = phase == FB_OFF_RESTORE ? &s_restore_retry : &s_pwm_retry;
+    if (failed) {
+        s_faults.off_failed_mask |= failed;
+        if (s_faults.off_failures != UINT32_MAX)
+            ++s_faults.off_failures;
     }
-    if (ok) {
-        s_faults.applied_ticks[i] = 0;
-    } else {
-        s_faults.off_failed_mask |= 1u << i;
-        s_interlocked = true;
-    }
-    return ok;
+    if (s_observer && (failed || *retry))
+        s_observer(phase, (uint8_t)failed, first);
+    *retry = failed != 0;
 }
 
-static void record_off_failure(void) {
-    if (s_faults.off_failures != UINT32_MAX)
-        ++s_faults.off_failures;
+/** \brief Attempt both inputs, even with a partially acquired connector. */
+static int low(unsigned i) {
+    fb_motor_t* motor = &s_motors[i];
+    int first = ESP_OK;
+    for (unsigned j = 0; j < 2; ++j) {
+        if (motor->gen[j]) {
+            int error = mcpwm_generator_set_force_level(motor->gen[j], 0, true);
+            if (first == ESP_OK)
+                first = error;
+        }
+    }
+    if (first == ESP_OK)
+        s_faults.applied_ticks[i] = 0;
+    else
+        s_interlocked = true;
+    return first;
 }
 
 /** \brief A single leg held low is itself a shutdown attempt. */
-static bool hold_low(unsigned i, unsigned leg) {
-    if (mcpwm_generator_set_force_level(s_motors[i].gen[leg], 0, true) ==
-        ESP_OK)
+static bool hold_low(unsigned i, unsigned leg, uint8_t phase) {
+    int error = mcpwm_generator_set_force_level(s_motors[i].gen[leg], 0, true);
+    if (error == ESP_OK)
         return true;
-    s_faults.off_failed_mask |= 1u << i;
-    record_off_failure();
+    record_off(phase, 1u << i, error);
     return false;
 }
 
 /** \brief Used during startup, teardown and control. No short circuit. */
-static bool all_low(void) {
-    bool ok = true;
-    for (unsigned i = 0; i < FB_WHEEL_COUNT; ++i)
-        if (!low(i))
-            ok = false;
-    if (!ok)
-        record_off_failure();
-    return ok;
+static bool all_low(uint8_t phase) {
+    unsigned failed = 0;
+    int first = ESP_OK;
+    for (unsigned i = 0; i < FB_WHEEL_COUNT; ++i) {
+        int error = low(i);
+        if (error != ESP_OK) {
+            if (!failed)
+                first = error;
+            failed |= 1u << i;
+        }
+    }
+    record_off(phase, failed, first);
+    return failed == 0;
 }
 
 bool fb_drive_off(void* ctx) {
     (void)ctx;
-    return all_low() && s_live;
+    return all_low(FB_OFF_CONTROL) && s_live;
 }
 
 /** \brief The controller proves standstill. Require an intervening zero
@@ -122,16 +143,17 @@ static bool apply(unsigned i, double duty) {
     /* UP counts 0..499. Compare 500 has no falling edge at full scale. */
     unsigned ticks = (unsigned)(fabs(duty) * FB_DUTY_TICKS);
     if (!ticks) {
-        if (low(i))
+        int error = low(i);
+        if (error == ESP_OK)
             return true;
-        record_off_failure();
+        record_off(FB_OFF_WRITE, 1u << i, error);
         return false;
     }
     unsigned dir = duty < 0;
     int last = s_faults.applied_ticks[i];
     if (last && (last < 0) != dir)
         return false;
-    if (!hold_low(i, 1 - dir) ||
+    if (!hold_low(i, 1 - dir, FB_OFF_WRITE) ||
         mcpwm_comparator_set_compare_value(motor->compare, ticks) != ESP_OK ||
         mcpwm_generator_set_force_level(motor->gen[dir], -1, true) != ESP_OK)
         return false;
@@ -150,7 +172,7 @@ bool fb_drive_write(void* ctx, unsigned socket, double duty) {
         s_faults.write_failed_mask |= 1u << socket;
     /* A failed shutdown is recorded by all_low, independently of the
      * controller's mandatory follow-up shutdown. */
-    (void)all_low();
+    (void)all_low(FB_OFF_FALLBACK);
     return false;
 }
 
@@ -203,7 +225,7 @@ static bool open_pwm(unsigned i) {
     for (unsigned j = 0; j < 2; ++j) {
         mcpwm_generator_config_t cfg = {.gen_gpio_num = s_pins[i][j]};
         FB_CHECK(mcpwm_new_generator(motor->op, &cfg, &motor->gen[j]));
-        if (!hold_low(i, j))
+        if (!hold_low(i, j, FB_OFF_DRIVE_OPEN))
             return false;
         FB_CHECK(mcpwm_generator_set_action_on_timer_event(
             motor->gen[j],
@@ -230,7 +252,7 @@ static bool acquire(void) {
     for (unsigned i = 0; i < FB_WHEEL_COUNT; ++i)
         if (!open_encoder(&s_motors[i], s_pins[i]) || !open_pwm(i))
             return false;
-    if (!all_low())
+    if (!all_low(FB_OFF_DRIVE_OPEN))
         return false;
     for (unsigned i = 0; i < 2; ++i) {
         fb_group_t* group = &s_groups[i];
@@ -273,11 +295,10 @@ static bool close_motor(unsigned i) {
         /* Generator deletion disables the pad. Restore the low GPIO latch
          * immediately, including on a retry after a direction failure. */
         if (motor->restore_gpio[j]) {
-            if (gpio_set_direction(s_pins[i][j], GPIO_MODE_OUTPUT) != ESP_OK) {
-                s_faults.off_failed_mask |= 1u << i;
-                record_off_failure();
+            int error = gpio_set_direction(s_pins[i][j], GPIO_MODE_OUTPUT);
+            record_off(FB_OFF_RESTORE, error == ESP_OK ? 0 : 1u << i, error);
+            if (error != ESP_OK)
                 return false;
-            }
             motor->restore_gpio[j] = false;
         }
     }
@@ -310,7 +331,7 @@ static bool unwind(void) {
     s_live = false;
     if (!s_pins)
         return true;
-    if (!all_low())
+    if (!all_low(FB_OFF_DRIVE_CLOSE))
         return false;
     for (int i = 1; i >= 0; --i) {
         fb_group_t* group = &s_groups[i];

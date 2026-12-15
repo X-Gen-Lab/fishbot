@@ -13,6 +13,12 @@
 static fb_controller_t s_owner;
 static esp_timer_handle_t s_timer;
 
+void fb_chassis_off_event(uint8_t phase, uint8_t mask, int32_t error) {
+    /* Startup owns the zero-initialized controller before handoff. Control
+     * advances its cycle before calling Drive, including off retries. */
+    fb_chassis_record_off(s_owner.cycle, phase, mask, error);
+}
+
 bool fb_chassis_prepare(void) {
     fb_calibration_t logical;
     if (s_board_profile.commissioned || s_board_mapping.verified ||
@@ -57,8 +63,9 @@ static void append_imu(fb_feedback_t* sample, int axis) {
 
 /** \brief One sample per wake. Discard backlog, never iterate older ticks. */
 static uint64_t run_once(uint64_t release, uint32_t wakes, fb_boot_t boot) {
-    fb_feedback_t sample = {.release = release, .missed = wakes != 1};
-    fb_drive_sample(&sample);
+    fb_feedback_t raw = {.release = release, .missed = wakes != 1};
+    fb_drive_sample(&raw);
+    fb_feedback_t sample = raw;
     fb_map_feedback(&s_board_mapping, &sample);
     append_imu(&sample, s_owner.cfg.imu_axis);
 
@@ -77,7 +84,7 @@ static uint64_t run_once(uint64_t release, uint32_t wakes, fb_boot_t boot) {
     fb_mailbox_t commands;
     fb_mailbox_take(&commands);
     fb_control_step(&s_owner, &sample, &commands, &s_actuator);
-    fb_chassis_publish(&s_owner, &sample, &s_actuator, wakes,
+    fb_chassis_publish(&s_owner, &sample, &raw, &s_actuator, wakes,
                        missed > UINT32_MAX ? UINT32_MAX : (uint32_t)missed,
                        prior, boot);
     /* A callback for a release already denied by timeout must not shift

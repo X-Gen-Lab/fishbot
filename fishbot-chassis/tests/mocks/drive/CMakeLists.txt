@@ -21,14 +21,21 @@ foreach(
     )
 endforeach()
 
-foreach(test IN ITEMS mock_drive mock_observe)
-    add_executable(
-        ${test}
-        "${test}.c"
-        mock_idf.c
-        "${components}/board/board.c"
-        "${components}/drive/drive.c"
-    )
+foreach(test IN ITEMS mock_drive mock_observe mock_off_events mock_off_limits)
+    add_executable(${test} "${test}.c" mock_idf.c)
+    if(test STREQUAL "mock_off_limits")
+        # Include each source in a separate TU to seed its private count.
+        target_sources(
+            ${test}
+            PRIVATE board_limits.c "${components}/drive/observe.c"
+        )
+        target_include_directories(${test} PRIVATE "${components}/board")
+    else()
+        target_sources(
+            ${test}
+            PRIVATE "${components}/board/board.c" "${components}/drive/drive.c"
+        )
+    endif()
     target_include_directories(
         ${test}
         PRIVATE

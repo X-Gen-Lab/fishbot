@@ -30,7 +30,11 @@ static bool echo_done(rmt_channel_handle_t channel,
     (void)channel;
     (void)ctx;
     BaseType_t wake = pdFALSE;
-    size_t n = event->received_symbols == s_buffer ? event->num_symbols : 0;
+    size_t n = event->num_symbols;
+    if (n > FB_ECHO_WORDS)
+        n = FB_ECHO_WORDS;
+    if (event->received_symbols != s_buffer)
+        n = SIZE_MAX;
     xQueueOverwriteFromISR(s_echoes, &n, &wake);
     return wake == pdTRUE;
 }
@@ -87,13 +91,19 @@ bool fb_sonar_open(void) {
     return true;
 }
 
-/** \brief           Reject saturated buffers and ambiguous pulse trains. */
-static uint32_t echo_width(size_t n) {
+/** \brief Publish a width only for one pulse in a complete on-time buffer. */
+static uint8_t echo_result(fb_readings_t* r, size_t n, bool late) {
+    r->sonar_status = FB_NO_ECHO;
+    if (late)
+        return FB_ECHO_TIMEOUT;
+    if (n == SIZE_MAX) {
+        r->sonar_status = FB_BUS_ERROR;
+        return FB_ECHO_BUFFER_MISMATCH;
+    }
+    if (n >= FB_ECHO_WORDS)
+        return FB_ECHO_SATURATED;
     uint32_t width = 0;
     unsigned highs = 0;
-    if (n >= FB_ECHO_WORDS) {
-        return 0;
-    }
     for (size_t i = 0; i < n; ++i) {
         if (s_buffer[i].level0 && s_buffer[i].duration0) {
             width = s_buffer[i].duration0;
@@ -104,7 +114,23 @@ static uint32_t echo_width(size_t n) {
             ++highs;
         }
     }
-    return highs == 1 ? width : 0;
+    if (!highs)
+        return FB_ECHO_NO_PULSE;
+    if (highs > 1)
+        return FB_ECHO_MULTIPLE;
+    r->echo_us = width;
+    r->raw_valid |= FB_RAW_ECHO;
+    r->sonar_status = fb_echo_range(width, &r->range_m);
+    return r->sonar_status == FB_SAMPLE_OK ? FB_ECHO_OK : FB_ECHO_OUT_OF_RANGE;
+}
+
+/** \brief Begin a new result without leaking the previous pulse or range. */
+static void begin_result(fb_readings_t* r, uint64_t triggered) {
+    r->sonar_us = triggered;
+    ++r->sonar_seq;
+    r->raw_valid &= ~FB_RAW_ECHO;
+    r->echo_us = 0;
+    r->range_m = NAN;
 }
 
 /** \brief           Only reuse the buffer after stopping the old transfer. */
@@ -132,13 +158,16 @@ bool fb_sonar_poll(fb_readings_t* r, uint64_t now) {
             return true;
         }
         s_pending = false;
-        r->sonar_us = s_triggered;
-        ++r->sonar_seq;
-        r->sonar_status = fb_echo_range(late ? 0 : echo_width(n), &r->range_m);
+        begin_result(r, s_triggered);
+        r->echo_reason = echo_result(r, n, late);
         if (!received && !reset_receiver(true)) {
+            r->echo_reason = FB_ECHO_RESET_FAILED;
             r->sonar_status = FB_BUS_ERROR;
             return false;
         }
+        /* A delayed poll may already be due to trigger again. Publish this
+         * result first so a failed rearm cannot overwrite the timeout. */
+        return true;
     }
     if (now < s_next) {
         return true;
@@ -159,9 +188,8 @@ bool fb_sonar_poll(fb_readings_t* r, uint64_t now) {
         /* A trigger fault ends further requests, even on successful cleanup. */
         (void)reset_receiver(false);
     }
+    begin_result(r, now);
     r->sonar_status = FB_BUS_ERROR;
-    r->range_m = NAN;
-    r->sonar_us = now;
-    ++r->sonar_seq;
+    r->echo_reason = armed ? FB_ECHO_TRIGGER_FAILED : FB_ECHO_RECEIVE_FAILED;
     return !armed;
 }

@@ -74,6 +74,37 @@ enum {
     FB_NOT_READY
 };
 typedef enum { FB_UNKNOWN_IMU, FB_MPU6050, FB_LSM6DS3TR_C } fb_imu_kind_t;
+/** \brief Captured stages, independent of range checks and freshness. */
+enum {
+    FB_RAW_IMU = 1u << 0,
+    FB_RAW_ADC = 1u << 1,
+    FB_RAW_ADC_MV = 1u << 2,
+    FB_RAW_ECHO = 1u << 3,
+    FB_RAW_UNFILTERED = 1u << 4
+};
+/** \brief Wire values for the last completed sonar attempt. */
+enum {
+    FB_ECHO_NOT_READY = 0,
+    FB_ECHO_OK = 1,
+    FB_ECHO_TIMEOUT = 2, /* includes completions polled past the deadline */
+    FB_ECHO_NO_PULSE = 3,
+    FB_ECHO_MULTIPLE = 4,
+    FB_ECHO_SATURATED = 5,
+    FB_ECHO_OUT_OF_RANGE = 6,
+    FB_ECHO_RECEIVE_FAILED = 7,
+    FB_ECHO_TRIGGER_FAILED = 8,
+    FB_ECHO_RESET_FAILED = 9,
+    FB_ECHO_OPEN_FAILED = 10,
+    FB_ECHO_BUFFER_MISMATCH = 11
+};
+/**
+ * \brief CPU0-owned readings copied by value. Times are monotonic us.
+ * IMU time and sequence refer to the last complete frame, even on retry.
+ * Battery counts read attempts. Sonar counts results at their trigger time
+ * (attempt time if arming or triggering failed). Pending work is unpublished.
+ * A clear raw_valid bit means absent data, never a measured zero. Also check
+ * each source status for errors and age before using a physical quantity.
+ */
 typedef struct {
     uint64_t imu_us, sonar_us;
     uint32_t imu_seq, sonar_seq;
@@ -85,6 +116,11 @@ typedef struct {
     uint32_t battery_seq;
     uint8_t battery_status;
     fb_imu_kind_t imu_kind;
+    int16_t accel_raw[3], gyro_raw[3]; /* signed chip X, Y, Z words */
+    int32_t adc_raw, adc_mv;           /* counts and calibrated pin mV */
+    float unfiltered_v;                /* divider input before filtering */
+    uint32_t echo_us;                  /* one high pulse, even out of range */
+    uint8_t raw_valid, echo_reason;
 } fb_readings_t;
 
 /**
