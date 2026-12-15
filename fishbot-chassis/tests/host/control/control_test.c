@@ -98,12 +98,17 @@ static void wait_steps(fb_rig_t* r, int n) {
         step(r);
 }
 
-/** \brief           Establish a fresh counter baseline and quiet interval. */
-static void start_profile(fb_rig_t* r, const fb_calibration_t* g) {
+/** \brief           Set up an isolated mailbox and sampling clock. */
+static void reset_rig(fb_rig_t* r) {
     *r = (fb_rig_t){
         .m.session = 42,
         .f = {
             .valid = 15, .release = 1000000, .start = 1000100, .end = 1000200}};
+}
+
+/** \brief           Establish a fresh counter baseline and quiet interval. */
+static void start_profile(fb_rig_t* r, const fb_calibration_t* g) {
+    reset_rig(r);
     fb_control_init(&r->c, g, g->commissioned ? ++s_boot_id : 0);
     wait_steps(r, 12);
     assert(r->c.state == FB_IDLE && r->c.disabled);
@@ -145,6 +150,148 @@ static void arm(fb_rig_t* r) {
 static void send(fb_rig_t* r, double vx) {
     r->m.drive = make(r, r->c.arm_epoch, vx);
     r->m.has_drive = true;
+}
+
+/** \brief           The local command domain never changes calibration. */
+static void start_local(fb_rig_t* r) {
+    reset_rig(r);
+    fb_control_init_local(&r->c, &s_board_profile, ++s_boot_id);
+    assert(r->c.state == FB_BOOT && r->c.local_control);
+    assert(!r->c.cfg.commissioned && !r->c.arm_epoch);
+    wait_steps(r, 12);
+    assert(r->c.state == FB_IDLE && r->c.disabled && !r->writes);
+    assert(r->c.idle_token && (r->c.idle_token >> 32) == s_boot_id);
+}
+
+/** \brief           ARM alone must leave all four outputs off. */
+static void arm_local(fb_rig_t* r) {
+    start_local(r);
+    r->m.enable = make(r, r->c.idle_token, 0);
+    r->m.has_enable = true;
+    step(r);
+    assert(r->c.state == FB_ARMED && r->c.arm_epoch && !r->c.idle_token);
+    assert(r->c.disabled && !r->writes && !r->c.cfg.commissioned);
+}
+
+/** \brief           Distinguish explicit local control from Observe. */
+static void local_grant(void) {
+    fb_rig_t r;
+    reset_rig(&r);
+    fb_control_init_local(&r.c, &s_board_profile, 0);
+    step(&r);
+    assert(r.c.state == FB_FAULT && r.c.reason == FB_BAD_CONFIG);
+    assert(!r.c.idle_token && !r.c.arm_epoch && r.c.disabled && !r.writes);
+    fb_control_init(&r.c, &s_board_profile, ++s_boot_id);
+    wait_steps(&r, 12);
+    assert(!r.c.local_control && !r.c.cfg.commissioned && !r.c.idle_token);
+
+    start_local(&r);
+    r.m.drive = make(&r, r.c.idle_token, .1);
+    r.m.has_drive = true;
+    step(&r);
+    assert(r.c.state == FB_IDLE && !r.writes);
+    for (unsigned n = 0; n < 5; ++n) {
+        r.m.enable = make(&r, r.c.idle_token, 0);
+        r.m.enable.seq = n + 1;
+        if (n == 0)
+            r.m.enable.velocity.x = .1;
+        if (n == 1)
+            ++r.m.enable.session;
+        if (n == 2)
+            ++r.m.enable.token;
+        if (n == 3)
+            r.m.enable.deadline = r.f.end;
+        if (n == 4)
+            ++r.f.count[0];
+        r.m.has_enable = true;
+        step(&r);
+        assert(r.c.state == FB_IDLE && r.c.disabled && !r.writes);
+    }
+    wait_steps(&r, 11);
+    r.m.has_enable = true;
+    step(&r);
+    assert(r.c.state == FB_IDLE && !r.c.arm_epoch && !r.writes);
+
+    for (unsigned n = 0; n < 4; ++n) {
+        arm_local(&r);
+        send(&r, .1);
+        if (n == 0)
+            r.m.drive.seq = r.m.enable.seq;
+        if (n == 1)
+            ++r.m.drive.session;
+        if (n == 2)
+            r.m.drive.token = r.m.enable.token;
+        if (n == 3) {
+            /* An echo from the exact ARM boundary predates the grant. */
+            r.m.drive.source_age_us = FB_PERIOD_US;
+            r.m.drive.deadline -= FB_PERIOD_US;
+        }
+        step(&r);
+        assert(r.c.state == FB_STOP && r.c.reason == FB_BAD_COMMAND);
+        assert(r.c.disabled && !r.c.arm_epoch && !r.writes);
+    }
+
+    arm_local(&r);
+    fb_request_t old = r.m.enable;
+    send(&r, .1);
+    r.m.drive.source_age_us = FB_PERIOD_US - 1;
+    r.m.drive.deadline -= r.m.drive.source_age_us;
+    step(&r);
+    assert(r.c.state == FB_RUN && r.writes == 4 && !r.c.disabled);
+    assert(!r.c.cfg.commissioned && !s_board_profile.commissioned);
+    for (unsigned i = 0; i < 4; ++i)
+        assert(r.requested[i] * s_board_profile.motor_sign[i] > 0);
+    r.m.has_drive = true;
+    step(&r);
+    assert(r.c.state == FB_STOP && r.c.reason == FB_BAD_COMMAND);
+    assert(r.c.disabled && !r.c.arm_epoch && !r.writes);
+    start_local(&r);
+    r.m.enable = old;
+    r.m.has_enable = true;
+    step(&r);
+    assert(r.c.state == FB_IDLE && !r.c.arm_epoch && !r.writes);
+    puts("PASS local boot, session, zero ARM, fresh drive and replay checks");
+}
+
+/** \brief           Losing a local lease must never restart a motor. */
+static void local_stops(void) {
+    fb_rig_t r;
+    const fb_drive_reason_t reasons[] = {FB_REVOKED, FB_DISCONNECTED,
+                                         FB_EXPIRED, FB_BAD_COMMAND};
+    for (unsigned n = 0; n < sizeof reasons / sizeof reasons[0]; ++n) {
+        arm_local(&r);
+        send(&r, .1);
+        r.m.drive.deadline = r.f.end + (n == 3 ? 2 : 1) * FB_PERIOD_US;
+        step(&r);
+        assert(r.c.state == FB_RUN && r.writes == 4);
+        if (n == 0)
+            r.m.revoke = true;
+        if (n == 1)
+            r.m.session = 0;
+        if (n == 3) {
+            send(&r, .1);
+            r.m.drive.deadline = r.f.end;
+        }
+        step(&r);
+        assert(r.c.state == FB_STOP && r.c.reason == reasons[n]);
+        assert(r.c.disabled && !r.c.arm_epoch && !r.writes);
+        wait_steps(&r, 12);
+        r.m.has_drive = true;
+        step(&r);
+        assert(r.c.state == FB_IDLE && r.c.disabled && !r.writes);
+    }
+    arm_local(&r);
+    for (unsigned n = 0; n <= 30 && r.c.state != FB_FAULT; ++n) {
+        send(&r, .1);
+        step(&r);
+    }
+    assert(r.c.state == FB_FAULT && r.c.reason == FB_STALLED);
+    assert(!r.c.arm_epoch && r.c.disabled && !r.writes);
+    r.m.has_enable = r.m.has_drive = true;
+    ++r.m.session;
+    step(&r);
+    assert(r.c.state == FB_FAULT && r.c.reason == FB_STALLED && !r.writes);
+    puts("PASS local revoke, disconnect, expiry, stale input and stall latch");
 }
 
 /** \brief           Check command age, overflow and expiry equality. */
@@ -956,6 +1103,8 @@ static void stall_budget(void) {
 int main(void) {
     authorization();
     replay_boot();
+    local_grant();
+    local_stops();
     grant_time();
     replay_denied();
     timing_limits();

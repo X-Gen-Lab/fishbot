@@ -57,7 +57,7 @@ typedef struct {
     int16_t applied_ticks[4];
     uint32_t off_failures, timing_faults, driver_off_failures;
     bool off_requested, disabled, physical_off_confirmed;
-    bool off_failed, timing_failed, commissioned, permitted;
+    bool off_failed, timing_failed, commissioned, local_control, permitted;
     bool odom_valid, imu_fused, commit_valid;
     fb_planar_t pose, twist;
     double measured[4], pose_cov[9], twist_cov[9];

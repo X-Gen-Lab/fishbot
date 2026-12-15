@@ -18,7 +18,7 @@ extern "C" {
 /** \brief Only before handoff. Record retained shutdown failures, if any. */
 void fb_chassis_boot(fb_boot_t stage);
 
-/** \brief Validate the Observe profile and initialize the sole controller. */
+/** \brief Validate calibration and initialize the sole controller at rest. */
 bool fb_chassis_prepare(void);
 
 /** \brief CPU1. Own Drive after the startup notification. Never returns. */

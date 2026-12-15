@@ -34,11 +34,13 @@ void fb_chassis_identify(void) {
         .period_us = FB_PERIOD_US,
         .commissioned = s_board_profile.commissioned,
     };
-    /* A diagnostic nonce, unrelated to any authorization or session. */
+    /* Bound to this boot. Never publish the internal controller tokens. */
     uint64_t high = esp_random();
     s_header.boot_id = (high << 32) | esp_random();
-    if (!s_header.boot_id)
+    if (s_header.boot_id <= 1) {
         s_header.boot_id = 1;
+        return;
+    }
 
     /* Do the one-time SDK work on the startup stack. Never print the MAC. */
     uint8_t mac[6], digest[32];
@@ -56,6 +58,13 @@ void fb_chassis_identify(void) {
                          sizeof digest, &length) == PSA_SUCCESS &&
         length == sizeof digest)
         memcpy(s_identity.device_id, digest, sizeof s_identity.device_id);
+}
+
+uint64_t fb_chassis_link_id(void) {
+    unsigned known = 0;
+    for (unsigned i = 0; i < sizeof s_identity.device_id; ++i)
+        known |= s_identity.device_id[i];
+    return known && s_header.boot_id != 1 ? s_header.boot_id : 0;
 }
 
 static uint32_t add_losses(uint32_t count, uint64_t lost) {
@@ -120,7 +129,9 @@ static void extra(unsigned slot, TaskHandle_t worker, TaskHandle_t service) {
     }
 }
 
-void fb_chassis_diagnostics(TaskHandle_t worker, TaskHandle_t service) {
+void fb_chassis_diagnostics(TaskHandle_t worker, TaskHandle_t service,
+                            bool serial_ready) {
+    s_identity.mode = serial_ready && worker && service;
     static const uint8_t s_slots[] = {0,  2,  6,  7,  11, 12,
                                       13, 14, 15, 16, 17, 19};
     uint64_t next = esp_timer_get_time();

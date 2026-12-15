@@ -6,6 +6,7 @@ import re
 from struct import Struct
 import zlib
 
+from . import MODE_IDS
 from .legacy import Legacy
 
 
@@ -76,7 +77,9 @@ def _identity(data):
             or not re.fullmatch(r"[0-9a-f]{64}", data["config"])
             or not data["period_us"]):
         raise ValueError("identity_fields")
-    _limits(data, mode=0, commissioned=1)
+    if data["mode"] not in MODE_IDS.values():
+        raise ValueError("field_range")
+    _limits(data, commissioned=1)
 
 
 def _sample(data):

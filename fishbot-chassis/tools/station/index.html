@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <meta name="referrer" content="no-referrer">
+    <title>FishBot · 四轮底盘工作台</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2048%2048%22%3E%3Crect%20width%3D%2248%22%20height%3D%2248%22%20fill%3D%22%23092f31%22%20rx%3D%2210%22%2F%3E%3Cpath%20fill%3D%22%236deaba%22%20d%3D%22m2%2012%2011%208C23%209%2036%2012%2046%2024%2036%2036%2023%2039%2013%2028L2%2036z%22%2F%3E%3Cpath%20fill%3D%22none%22%20stroke%3D%22%23092f31%22%20stroke-width%3D%222.5%22%20d%3D%22M11%2024h7l3-6%204%2012%203-6h4%22%2F%3E%3Ccircle%20cx%3D%2236%22%20cy%3D%2221%22%20r%3D%222%22%20fill%3D%22%23092f31%22%2F%3E%3C%2Fsvg%3E">
+    <link rel="stylesheet" href="./station.css">
+    <script defer src="./station.js"></script>
+</head>
+<body>
+<svg class="defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-usb" viewBox="0 0 24 24"><path d="M6 3v4m6-4v4M4 7h10v4a5 5 0 0 1-10 0zM9 16v2c0 4 10 4 10-2v-3m-2-2h4v2h-4z"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M12 21V3M4 11l8-8 8 8"/></symbol>
+    <symbol id="i-turn" viewBox="0 0 24 24"><path d="M4 4v6h6M4 10a8 8 0 1 1 2 8"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2" fill="currentColor"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M2 18V5a1 1 0 0 1 1-1h6l3 3h8v3M2 19l3-9h17l-3 9H2z"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M3 15v5h18v-5"/></symbol>
+    <symbol id="i-wave" viewBox="0 0 24 24"><path d="M2 12h4l3-9 5 18 3-9h5"/></symbol>
+    <symbol id="i-car" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M3 5v4m0 6v4M21 5v4m0 6v4M10 10l2-2 2 2m-2-1v7"/></symbol>
+    <symbol id="i-pad" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 2v5m0 10v5M2 12h5m10 0h5"/></symbol>
+    <symbol id="i-reload" viewBox="0 0 24 24"><path d="M4 4v6h6M20 20v-6h-6M4 10a8 8 0 0 1 15-2M20 14a8 8 0 0 1-15 2"/></symbol>
+    <symbol id="i-sensor" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M8 7a6 6 0 0 0 0 10m8-10a6 6 0 0 1 0 10M5 4a10 10 0 0 0 0 16M19 4a10 10 0 0 1 0 16"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 3"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V3m0 1h14l-3 5 3 5H5"/></symbol>
+</svg>
+<header>
+    <div class="wrap top">
+        <div class="brand">
+            <svg width="42" height="30" viewBox="0 0 48 32" aria-hidden="true">
+                <path fill="#6deaba" d="M2 4l11 8C23 1 36 4 46 16 36 28 23 31 13 20L2 28z"/>
+                <path fill="none" stroke="#092f31" stroke-width="2.5" d="M11 16h7l3-6 4 12 3-6h4"/>
+                <circle cx="36" cy="13" r="2" fill="#092f31"/>
+            </svg>
+            <strong>FishBot</strong><h1>底盘工作台</h1>
+        </div>
+        <div id="topStatus">
+            <span id="connection" class="indicator">未连接</span>
+            <span id="motorState">等待数据</span>
+        </div>
+        <button id="stop" class="danger" disabled>
+            <svg class="ico"><use href="#i-stop"/></svg>立即停止<kbd>Esc</kbd>
+        </button>
+    </div>
+</header>
+<main class="wrap">
+    <div class="toolbar">
+        <div id="liveTools" class="group">
+            <label for="port"><svg class="ico"><use href="#i-usb"/></svg>串口</label>
+            <select id="port" disabled><option>未发现串口</option></select>
+            <span class="mono minor">115200</span>
+            <button id="connect" class="primary" disabled>连接</button>
+        </div>
+        <div class="group" id="recordTools">
+            <button id="record" disabled><span class="dot"></span><span id="recText">开始录制</span></button>
+            <button id="export" disabled><svg class="ico"><use href="#i-save"/></svg>导出记录</button>
+        </div>
+        <div id="fileTools" class="group" hidden>
+            <button id="exitReplay">退出回放</button>
+            <strong id="fileName"></strong>
+            <span id="fileCount" class="minor mono"></span>
+            <button id="csv">导出 CSV</button>
+        </div>
+        <input id="file" type="file" hidden accept=".jsonl,.ndjson,application/x-ndjson">
+        <button id="import"><svg class="ico"><use href="#i-folder"/></svg>打开记录</button>
+    </div>
+    <section id="replayTools" hidden aria-label="回放时间轴">
+        <button id="play" class="primary">播放</button>
+        <input id="timeline" aria-label="回放进度" type="range" min="0" max="0" value="0">
+        <output id="time" class="mono"></output>
+        <select id="rate" aria-label="播放倍速">
+            <option value=".25">0.25×</option><option value=".5">0.5×</option>
+            <option selected value="1">1×</option><option value="2">2×</option><option value="4">4×</option>
+        </select>
+        <button id="peak">定位轮速峰值</button>
+    </section>
+    <p id="notice" role="status" hidden></p>
+    <section class="dashboard" aria-label="底盘遥测与控制">
+        <article id="pilot">
+            <div class="bar">
+                <h2><svg class="ico"><use href="#i-pad"/></svg><span id="pilotTitle">方向控制</span></h2>
+                <span class="tag" id="ready">未就绪</span>
+            </div>
+            <div id="velocityInputs">
+                <div class="bar speed">
+                    <label for="speed">目标速度</label>
+                    <div><input id="speed" type="number" min="1" max="311" step="1" value="50" inputmode="numeric"> mm/s</div>
+                </div>
+                <input id="scale" type="range" min="1" max="311" value="50" aria-label="目标速度">
+                <div class="bar minor mono"><span>1</span><span>311 mm/s</span></div>
+            </div>
+            <dl id="frameInfo" hidden>
+                <div><dt>启动标识</dt><dd id="bootId">—</dd></div>
+                <div><dt>采样时刻</dt><dd id="stamp">—</dd></div>
+            </dl>
+            <div id="pad" aria-label="按住方向按钮运行，松开停车">
+                <button data-motion="ccw" disabled><svg class="ico"><use href="#i-turn"/></svg>左旋<kbd>Q</kbd></button>
+                <button data-motion="forward" disabled><svg class="ico"><use href="#i-arrow"/></svg>前进<kbd>W</kbd></button>
+                <button data-motion="cw" disabled><svg class="ico mirror"><use href="#i-turn"/></svg>右旋<kbd>E</kbd></button>
+                <button data-motion="left" disabled><svg class="ico left"><use href="#i-arrow"/></svg>左移<kbd>A</kbd></button>
+                <button id="padStop" disabled><svg class="ico"><use href="#i-stop"/></svg>停车</button>
+                <button data-motion="right" disabled><svg class="ico right"><use href="#i-arrow"/></svg>右移<kbd>D</kbd></button>
+                <button data-motion="back" disabled><svg class="ico back"><use href="#i-arrow"/></svg>后退<kbd>S</kbd></button>
+            </div>
+            <p id="hint">按住运行，松开停车</p>
+            <div class="subhead">当前速度请求 <span id="request">—</span></div>
+            <div class="triple compact">
+                <div>纵向 <b id="vx">—</b>mm/s</div>
+                <div>横向 <b id="vy">—</b>mm/s</div>
+                <div>偏航 <b id="wz">—</b>mrad/s</div>
+            </div>
+        </article>
+        <article id="scope">
+            <div class="bar">
+                <h2><svg class="ico"><use href="#i-wave"/></svg>波形</h2>
+                <div class="group">
+                    <select id="metric" aria-label="波形信号">
+                        <option value="speed">轮速反馈</option><option value="duty">电机输出</option>
+                        <option value="delta">计数增量</option><option value="voltage">电池电压</option>
+                        <option value="gyro">角速度</option><option value="accel">加速度</option>
+                        <option value="elapsed">周期耗时</option><option value="sonar">超声距离</option>
+                    </select>
+                    <select id="span" aria-label="时间窗口">
+                        <option value="5">5 秒</option><option value="10" selected>10 秒</option>
+                        <option value="30">30 秒</option><option value="60">60 秒</option>
+                    </select>
+                </div>
+            </div>
+            <div id="legend" class="group"></div>
+            <div class="plot">
+                <canvas id="chart" aria-label="按采样时刻显示波形"></canvas>
+                <div id="empty">
+                    <b>等待首帧数据</b>
+                    <span id="startHelp">请连接设备或打开 records.jsonl</span>
+                    <button id="browse">导入回放</button>
+                </div>
+                <div id="cursor" hidden></div>
+            </div>
+            <div class="bar minor mono"><span id="window">—</span><span id="cycle">周期 —</span></div>
+        </article>
+        <article id="wheels">
+            <div class="bar">
+                <h2>四轮反馈</h2>
+                <span class="minor">有符号输出 · 500 格满量程</span>
+            </div>
+            <div class="scroll">
+                <table>
+                    <thead><tr><th>插座</th><th>原始计数</th><th>增量</th><th>方向</th><th>轮速 mm/s</th><th>输出 %</th></tr></thead>
+                    <tbody id="wheelRows"></tbody>
+                </table>
+            </div>
+        </article>
+        <article id="chassis">
+            <div class="bar">
+                <h2><svg class="ico"><use href="#i-car"/></svg>底盘状态</h2>
+                <span class="tag mono" id="state">—</span>
+            </div>
+            <div class="machine">
+                <svg viewBox="0 0 260 180" role="img" aria-label="四路插座及反馈有效性示意，轮位待核实">
+                    <defs>
+                        <pattern id="grid" width="14" height="14" patternUnits="userSpaceOnUse">
+                            <circle cx="1" cy="1" r=".8" fill="#bcd1cc"/>
+                        </pattern>
+                        <g id="tire">
+                            <rect fill="#123d40" stroke="#092728" x="0" y="0" width="26" height="49" rx="7"/>
+                            <path stroke="#748f8b" stroke-width="4.4" stroke-linecap="round" d="M4 12l17-7M4 22l17-7M4 32l17-7M4 42l17-7"/>
+                            <path stroke="#aec8c4" stroke-width="1.2" d="M4 11l17-7M4 21l17-7M4 31l17-7M4 41l17-7"/>
+                        </g>
+                        <g id="hub">
+                            <rect x="0" y="0" width="15" height="20" rx="1" fill="#859f9b" stroke="#3d6461"/>
+                            <rect x="3" y="2" width="4" height="16" fill="#bed0cc"/>
+                        </g>
+                        <g id="bolt"><circle r="3" fill="#f2f8f6" stroke="#406664"/><path stroke="#406664" d="M-1.6 0h3.2"/></g>
+                    </defs>
+                    <rect width="260" height="180" fill="url(#grid)"/>
+                    <path d="M130 0v180M30 90h200" stroke="#9fbab5" stroke-dasharray="2 4"/>
+                    <path fill="#ed7e2f" d="m130 1-7 10 7-2 7 2z"/>
+                    <g stroke="#607f7c" fill="none">
+                        <path d="M22 54h29M22 129h29M209 54h29M209 129h29"/>
+                    </g>
+                    <use href="#hub" x="70" y="44"/><use href="#hub" x="70" y="119"/>
+                    <use href="#hub" x="175" y="44"/><use href="#hub" x="175" y="119"/>
+                    <g fill="#d3e2df" stroke="#406864" stroke-width="1.6">
+                        <path d="M92 20h76l10 10v121l-10 10H92l-10-10V30z"/>
+                        <rect x="100" y="15" width="60" height="15" rx="3" fill="#f3faf8"/>
+                        <rect x="105" y="17" width="19" height="10" rx="4"/>
+                        <rect x="136" y="17" width="19" height="10" rx="4"/>
+                    </g>
+                    <rect x="91" y="33" width="78" height="115" rx="8" fill="#edf5f3" stroke="#7ea7a0"/>
+                    <rect x="100" y="48" width="60" height="70" rx="5" fill="#155e5b"/>
+                    <path stroke="#75bdac" stroke-width="3" stroke-dasharray="3 3" d="M106 55v57m48-57v57"/>
+                    <rect x="113" y="56" width="34" height="44" rx="2" fill="#183b3d" stroke="#071e24"/>
+                    <path stroke="#cae6de" stroke-width="2" fill="none" d="M119 68h22m-22 8h16m-16 8h20"/>
+                    <rect x="122" y="107" width="16" height="12" rx="1" fill="#f4c381"/>
+                    <path stroke="#668e89" stroke-width="3" d="M106 132h48m-48 5h48"/>
+                    <use href="#bolt" x="91" y="31"/><use href="#bolt" x="169" y="31"/>
+                    <use href="#bolt" x="91" y="150"/><use href="#bolt" x="169" y="150"/>
+                    <use href="#tire" x="48" y="29"/><use href="#tire" transform="translate(212 29) scale(-1 1)"/>
+                    <use href="#tire" transform="translate(74 104) scale(-1 1)"/><use href="#tire" x="186" y="104"/>
+                    <g text-anchor="middle"><text x="22" y="46">M1</text><text x="238" y="46">M2</text>
+                        <text x="22" y="121">M3</text><text x="238" y="121">M4</text></g>
+                    <g fill="#92a8a5"><circle id="pin0" cx="22" cy="54" r="4"/><circle id="pin1" cx="238" cy="54" r="4"/>
+                        <circle id="pin2" cx="22" cy="129" r="4"/><circle id="pin3" cx="238" cy="129" r="4"/></g>
+                </svg>
+            </div>
+            <p class="minor center">插座示意 · 机械轮位待核实</p>
+            <dl>
+                <div><dt>输出状态</dt><dd id="output">—</dd></div>
+                <div><dt>运行模式</dt><dd id="mode">—</dd></div>
+                <div><dt>电池电压</dt><dd id="battery">—</dd></div>
+                <div><dt>超声距离</dt><dd id="sonar">—</dd></div>
+            </dl>
+            <div class="subhead">轮式里程计 <span>名义推算</span></div>
+            <div class="triple compact">
+                <div>X <b id="posX">—</b>mm</div>
+                <div>Y <b id="posY">—</b>mm</div>
+                <div>航向 <b id="yaw">—</b>°</div>
+            </div>
+            <p id="odomInfo" class="minor">仅根据连续有效计数推算</p>
+        </article>
+        <article id="sensors">
+            <div class="bar"><h2><svg class="ico"><use href="#i-sensor"/></svg>惯性测量</h2><span id="imu" class="minor">IMU</span></div>
+            <div class="subhead">加速度 <span>m/s²</span></div>
+            <div class="triple" id="accel"></div>
+            <div class="subhead">角速度 <span>rad/s</span></div>
+            <div class="triple" id="gyro"></div>
+        </article>
+        <article id="timing">
+            <div class="bar"><h2><svg class="ico"><use href="#i-clock"/></svg>控制时序</h2>
+                <span class="minor" id="period">—</span></div>
+            <div class="timings">
+                <div>本次耗时<b id="elapsed">—</b></div>
+                <div>历史最坏<b id="worst">—</b></div>
+                <div>P99 上界<b id="p99">—</b></div>
+                <div>漏周期<b id="missed">—</b></div>
+                <div>丢样本<b id="dropped">—</b></div>
+                <div>剩余堆下界<b id="heap">—</b></div>
+            </div>
+        </article>
+        <article id="faults">
+            <div class="bar"><h2><svg class="ico"><use href="#i-flag"/></svg>故障记录</h2><span id="faultCount" class="tag">—</span></div>
+            <dl>
+                <div><dt>状态原因</dt><dd id="reason">—</dd></div>
+                <div><dt>首故障</dt><dd id="first">—</dd></div>
+                <div><dt>关断失败</dt><dd id="offFailed">—</dd></div>
+                <div><dt>故障通道</dt><dd id="failed">—</dd></div>
+            </dl>
+        </article>
+    </section>
+    <footer>
+        <span>设备 <b id="device">—</b></span><span>固件 <b id="firmware">—</b></span>
+        <span>构建 <b id="git">—</b></span><span>配置 <b id="config">—</b></span>
+        <span>停机按钮发送软件停车请求，关断状态以独立测量为准。</span>
+    </footer>
+</main>
+</body></html>

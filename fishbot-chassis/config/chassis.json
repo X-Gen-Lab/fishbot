@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "mode": "observe",
+  "mode": "serial",
   "chassis": "mecanum_x",
   "period_us": 10000,
   "control": {

@@ -30,7 +30,7 @@ SHA = hashlib.sha256(BIN).hexdigest()
 PORT = dict(port="virtual", usb=None, serial_number=None, location=None)
 
 
-def wire():
+def wire(mode=0, permitted_at=None):
     """Generate a nominal minute for the acceptance checker only."""
     seq = 0
     for i in range(1200):
@@ -41,7 +41,7 @@ def wire():
             seq += 1
             data = struct.pack(FORMATS[0], DEVICE, COMMIT.encode(),
                                CONFIG.encode(), b"1.1.0", b"v6.1.1", b"4WD V2",
-                               10000, 0, 0)
+                               10000, mode, 0)
             yield envelope(1, data, seq, tx - 100)
         if i % 20 == 6:
             seq += 1
@@ -51,10 +51,11 @@ def wire():
                                100000, 85000, *([0] * 17))
             yield envelope(3, data, seq, tx - 100)
         seq += 1
+        flags = 55 | (0x200 if i == permitted_at else 0)
         data = struct.pack(
             FORMATS[1], cycle, start, start + 10, start + 20, start + 500,
             start + 20, 10, 20, 30, 40, 0, 0, 0, 0, 40, 1, 15, 15, 3, 1, 0,
-            55, *([0] * 9), tx - 5000, slow, slow, cycle, i // 2 + 1,
+            flags, *([0] * 9), tx - 5000, slow, slow, cycle, i // 2 + 1,
             i // 2 + 1, 0, 0, 16384, 0, 0, 0, 1234, 2300, 4000, 0, 0,
             9.80665, 0, 0, 0, .686, 11.546, 11.546, 31, 1, 0, 0, 0, 1, 0)
         yield envelope(2, data, seq, tx)
@@ -99,11 +100,14 @@ class SessionTest(unittest.TestCase):
         self.build = self.root / "build"
         self.build.mkdir()
         self.manifest = self.build / "build-manifest.json"
+        self.package("observe")
+
+    def package(self, mode):
         write_json(self.manifest, {
             "project": "fishbot_chassis", "target": "esp32s3",
             "version": "1.1.0", "sdk": {"version": "v6.1.1"},
             "commit": COMMIT, "config_sha256": CONFIG,
-            "mode": "observe", "commissioned": False,
+            "mode": mode, "commissioned": False,
             "physical_shutdown": "NOT_VERIFIED",
             "artifacts": {"fishbot_chassis.bin": {
                 "bytes": len(BIN), "sha256": SHA}},
@@ -145,14 +149,39 @@ class SessionTest(unittest.TestCase):
     def test_window_and_binding(self):
         self.archive(wire())
         result = self.check(0)
+        self.assertEqual(result["identity"]["mode"], 0)
         self.assertEqual(result["counts"]["sample"], 1200)
         self.assertEqual(result["min_bytes"]["diag_stack"], 1234)
         self.assertEqual(result["max_tx_gap_us"], 50000)
         self.check(2, device="0" * 32)
         self.check(2, device="b" * 32)
         self.check(2, readback="f" * 64)
+        self.package("serial")
+        self.assertEqual(self.check(2)["error"], "FB1 identity mismatch")
+        self.package("observe")
         (self.build / "fishbot_chassis.bin").write_bytes(b"different")
         self.check(2)
+
+    def test_serial_idle_window_and_mode_binding(self):
+        self.archive(wire(mode=1))
+        self.assertEqual(self.check(2)["error"], "FB1 identity mismatch")
+        self.package("serial")
+        result = self.check(0)
+        self.assertEqual(result["identity"]["mode"], 1)
+        self.assertEqual(result["counts"]["sample"], 1200)
+        self.assertFalse(result["issues"])
+        for bad in ("unknown", 1, True):
+            with self.subTest(mode=bad):
+                self.package(bad)
+                self.assertEqual(self.check(2)["error"],
+                                 "unexpected build profile")
+
+    def test_serial_permission_rejected_even_without_output(self):
+        self.package("serial")
+        self.archive(wire(mode=1, permitted_at=603))
+        result = self.check(1)
+        self.assertEqual(set(result["issues"]), {"disabled"})
+        self.assertEqual(result["issues"]["disabled"]["count"], 1)
 
     def test_measured_problems(self):
         self.archive(damaged(wire()))

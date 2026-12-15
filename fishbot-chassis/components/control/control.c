@@ -54,17 +54,35 @@ static bool configured(const fb_calibration_t* g) {
     return true;
 }
 
-void fb_control_init(fb_controller_t* c, const fb_calibration_t* cfg,
-                     uint32_t boot_id) {
+/** \brief           Copy calibration and bind the startup command policy. */
+static void initialize(fb_controller_t* c, const fb_calibration_t* cfg,
+                       uint32_t boot_id, bool local) {
     memset(c, 0, sizeof *c);
     c->cfg = *cfg;
     c->generation = (uint64_t)boot_id << 32;
-    if ((cfg->commissioned && !boot_id) || !configured(cfg) ||
+    if (((cfg->commissioned || local) && !boot_id) || !configured(cfg) ||
         !fb_plan_init(&c->planner, &cfg->limits)) {
         c->reason = FB_BAD_CONFIG;
         c->state = FB_FAULT;
         c->faults = 1;
+        return;
     }
+    c->local_control = local;
+}
+
+void fb_control_init(fb_controller_t* c, const fb_calibration_t* cfg,
+                     uint32_t boot_id) {
+    initialize(c, cfg, boot_id, false);
+}
+
+void fb_control_init_local(fb_controller_t* c, const fb_calibration_t* cfg,
+                           uint32_t boot_id) {
+    initialize(c, cfg, boot_id, true);
+}
+
+/** \brief           Eligibility alone does not grant a motion lease. */
+static bool accepts_commands(const fb_controller_t* c) {
+    return c->local_control || c->cfg.commissioned;
 }
 
 /** \brief           Preserve the first latched cause and clear permission. */
@@ -91,16 +109,16 @@ static void halt(fb_controller_t* c, fb_drive_reason_t reason, uint64_t now,
 
 static void timing_fault(fb_controller_t* c, uint64_t now);
 
-/** \brief           Issue a fresh token only for a commissioned session. */
+/** \brief           Issue a fresh token only for an eligible session. */
 static void idle(fb_controller_t* c, uint64_t now) {
-    if (c->session && c->cfg.commissioned &&
-        (uint32_t)c->generation == UINT32_MAX) {
+    bool eligible = c->session && accepts_commands(c);
+    if (eligible && (uint32_t)c->generation == UINT32_MAX) {
         timing_fault(c, now);
         return;
     }
     c->state = FB_IDLE;
     c->idle_since = now;
-    c->idle_token = c->session && c->cfg.commissioned ? ++c->generation : 0;
+    c->idle_token = eligible ? ++c->generation : 0;
 }
 
 /** \brief           Require proof issued entirely inside this epoch. */
@@ -203,7 +221,7 @@ static void supervise(fb_controller_t* c, const fb_mailbox_t* m, uint64_t now) {
         /* Consume even a rejected request. Silence or time passing cannot
          * turn a replay into a new application for permission. */
         c->seen_enable = r->seq;
-        if (stopped(c, now) && c->cfg.commissioned &&
+        if (stopped(c, now) && accepts_commands(c) &&
             fresh(r, c, c->idle_token, now) && c->checked_us < r->deadline &&
             !r->velocity.x && !r->velocity.y && !r->velocity.yaw) {
             if ((uint32_t)c->generation == UINT32_MAX) {
@@ -221,11 +239,11 @@ static void supervise(fb_controller_t* c, const fb_mailbox_t* m, uint64_t now) {
             c->state = FB_ARMED;
             c->last_receipt = c->armed_since = c->checked_us;
             c->reason = FB_OKAY;
-            c->last_seq = 0;
+            c->last_seq = c->local_control ? r->seq : 0;
         }
         return; /* an enable never moves a wheel in the same cycle */
     }
-    if (!c->cfg.commissioned || !c->arm_epoch) {
+    if (!accepts_commands(c) || !c->arm_epoch) {
         halt(c, FB_BAD_CONFIG, now, true);
         return;
     }

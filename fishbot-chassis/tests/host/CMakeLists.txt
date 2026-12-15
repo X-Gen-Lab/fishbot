@@ -66,6 +66,19 @@ add_test(
 )
 set_tests_properties(config acceptance PROPERTIES LABELS host)
 
+add_executable(command_test command_test.c "${src}/chassis/command.c")
+target_include_directories(command_test PRIVATE "${src}/chassis")
+add_test(NAME command.decode COMMAND command_test)
+add_test(
+    NAME station.host
+    COMMAND "${PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/station_test.py"
+)
+set_tests_properties(
+    command.decode
+    station.host
+    PROPERTIES LABELS host TIMEOUT 90
+)
+
 set(accept "${FB_ROOT}/tests/acceptance")
 add_executable(
     encoder_test

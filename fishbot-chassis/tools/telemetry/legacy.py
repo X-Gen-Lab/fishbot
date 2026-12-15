@@ -1,13 +1,15 @@
 """Recognize original chassis reports and the *shape* of LAB L1 lines."""
 import re
 
+from . import MODE_IDS
+
 
 LOG = re.compile(rb"([IEW]) \(([0-9]{1,10})\) ([\w.]+): (.*)")
 PROJECT = re.compile(rb"Project name:\s+(fishbot_chassis|fishbot_v4)")
 BOARD = re.compile(
     rb"4WD V2 fw=([!-~]+) sdk=([!-~]+) i2c=([01]) config=([0-9a-f]{64})")
 SOURCE = re.compile(rb"source=([0-9a-f]{40}|unknown)")
-MODE = re.compile(rb"mode=observe commissioned=([01]) period_us=([0-9]{1,10})")
+MODE = re.compile(rb"mode=([a-z]+) commissioned=([01]) period_us=([0-9]{1,10})")
 LAB = re.compile(rb"LAB L1 [0-9a-fA-F]{8}(?: -?[0-9]+){11}")
 REPORT = (
     (b"chassis", "boot n fresh missed max_us stack heap_min largest"),
@@ -73,6 +75,9 @@ class Legacy:
             return True
         if frame["kind"] != "identity":
             return False
+        mode = self._info.get("mode")
+        if mode is not None and MODE_IDS[mode] != frame["mode"]:
+            return True
         fields = ("git", "config", "fw", "sdk", "board", "period_us",
                   "commissioned")
         return any(self._info[k] != frame[k] for k in fields if k in self._info)
@@ -99,6 +104,9 @@ class Legacy:
             return "boot_change"
         if tag == b"board" and SOURCE.fullmatch(body):
             if framed or self._reported or "git" in self._info:
+                return "identity_change"
+        if tag == b"chassis" and MODE.fullmatch(body):
+            if framed or self._reported or "mode" in self._info:
                 return "identity_change"
         if tag == b"chassis" and body.startswith(b"boot="):
             if self.v4:
@@ -139,10 +147,13 @@ class Legacy:
                 raise ValueError("legacy_identity_fields")
         elif tag == b"chassis" and body.startswith(b"mode="):
             mode = MODE.fullmatch(body)
-            if not mode or not 0 < int(mode[2]) < 2**32:
+            if not mode or not 0 < int(mode[3]) < 2**32:
                 raise ValueError("legacy_identity_fields")
-            info.update(mode="observe", commissioned=int(mode[1]),
-                        period_us=int(mode[2]))
+            name = mode[1].decode("ascii")
+            if name not in MODE_IDS:
+                raise ValueError("legacy_identity_fields")
+            info.update(mode=name, commissioned=int(mode[2]),
+                        period_us=int(mode[3]))
             if "git" in info and "config" in info:
                 row.update(kind="legacy_identity", device_id=None, **info)
             else:

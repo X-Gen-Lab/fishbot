@@ -1,6 +1,7 @@
 # FishBot 四驱 V2 板卡与执行边界
 
-本固件仅供 Observe，`commissioned=false`。本次没有连接设备。下文的接线来自
+本固件通过[本机串口](station.md)请求闭环速度，标定未签收
+（`commissioned=false`）。下文的接线来自
 [上游 pinmap](https://github.com/X-Gen-Lab/xplat-fishbot/blob/71c2148ec2cdcb059846a2f64bdff229a43ab7e3/boards/fishbot_4wd_v2/pinmap.json)
 与[板图](hardware/fishbot-4wd-v2.jpg)。编译使用 [board.json](../config/board.json)。
 
@@ -96,8 +97,9 @@ M1/M2 和 M3/M4 各共用一个 MCPWM 计时器。按[上游独立 Mobile 固件
 数值边界只能说明可表示的请求范围，实物输出和持续负载能力仍需外部测量。
 禁止直接切换方向。静止时间和换向许可由 Control 判定。
 
-产品固定链接 [observe.c](../components/drive/observe.c)，在量化前拒绝
-所有非零请求。只有主机 Mock 能在模拟 SDK 上测试有符号 PWM。
+普通写入 `fb_drive_write` 按 [observe.c](../components/drive/observe.c)
+仅接受零值。本机 RUN 的 `fb_drive_commit` 另行检查[代次与截止](../components/drive/permit.c)，
+拒绝过期、已关断的旧代次或越界请求。工作台没有直接 PWM 写入接口。
 窗口内各路提交逐一生效，发生失败立即中止并尝试全部关断。关断失败会锁存
 物理插座位和饱和计数，成功重试不清除历史。`fb_drive_faults()` 将 Board
 开机及清理阶段的 GPIO 失败与 Drive 记录按插座位合并，计数相加并饱和至
@@ -123,10 +125,10 @@ Drive 将结果按 C99 规则转换到模 2³² 的无符号计数，单路读�
 
 [Mock 用例](../tests/mocks/drive/mock_drive.c) 校验实际引脚、申请和释放顺序、
 部分写入失败、首轮全关失败与重试、采样有效位和量化边界。
-[产品禁能测试](../tests/mocks/drive/mock_observe.c) 单独链接设备限制，
-检查四个插座均没有解除 Generator 强制低电平。
-[判定器负例](../tests/mocks/drive/negative.py) 仅在测试构建目录的临时副本
-放开非零请求或让全关在首次失败时提前返回。两项均须触发预期断言。
+[产品驱动测试](../tests/mocks/drive/mock_observe.c) 分别检查直接写入限制、
+许可代次和截止边界。[判定器负例](../tests/mocks/drive/negative.py)
+只改测试构建目录中的临时副本。放开直接写入、接受过期许可或让全关在
+首次失败时提前返回均须触发预期断言。
 
 以下均为[上游历史观测](https://github.com/X-Gen-Lab/xplat-fishbot/blob/71c2148ec2cdcb059846a2f64bdff229a43ab7e3/docs/verification.md#L71-L78)，本版本未实测。
 

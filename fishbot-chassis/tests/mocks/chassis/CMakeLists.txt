@@ -11,6 +11,7 @@ foreach(
     header
     IN
     ITEMS
+        driver/uart
         esp_timer
         esp_task_wdt
         esp_heap_caps
@@ -28,6 +29,29 @@ foreach(
         CONTENT "#include \"mock_sdk.h\"\n"
     )
 endforeach()
+add_executable(
+    serial_test
+    serial_test.c
+    "${chassis}/command.c"
+    "${chassis}/serial.c"
+    "${chassis}/mailbox.c"
+    "${chassis}/events.c"
+    "${chassis}/snapshot.c"
+    "${chassis}/mapping.c"
+)
+target_include_directories(
+    serial_test
+    PRIVATE
+        .
+        "${shims}"
+        "${chassis}"
+        "${chassis}/include"
+        "${FB_ROOT}/components/drive/include"
+)
+target_link_libraries(serial_test PRIVATE fb_config control Threads::Threads)
+add_test(NAME chassis.serial COMMAND serial_test)
+set_tests_properties(chassis.serial PROPERTIES LABELS mock TIMEOUT 15)
+
 add_executable(
     startup_test
     startup_test.c
@@ -120,6 +144,7 @@ foreach(
         sensor
         slow-uart
         short-write
+        rx-start
         missing-id
         hash-init
         hash-failed

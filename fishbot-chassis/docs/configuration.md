@@ -3,7 +3,7 @@
 | 输入 | 数据及约束 |
 |---|---|
 | [board.json](../config/board.json) | ESP32-S3、240 MHz、4 MiB、24 个独占 GPIO、显示与 IMU 地址、100 kHz 总线、PWM 时基及参考分压比 |
-| [chassis.json](../config/chassis.json) | Observe、X 型麦轮、10 ms 周期、速度与加速度限制、Jerk、PI、占空比及反馈上限 |
+| [chassis.json](../config/chassis.json) | serial、X 型麦轮、10 ms 周期、速度与加速度限制、Jerk、PI、占空比及反馈上限 |
 | [calibration.json](../config/calibration.json) | 轮距、轴距、米每计数、按插座记录的参考符号。轮位、半径、传动比、安装轴、零偏和实测修正保留 null。commissioned 固定为 false |
 | [model.json](../tests/sil/model.json) | 只用于 SIL 的动力学和场景参数，由 Host 子目录单独生成 |
 
@@ -19,7 +19,9 @@ PI 保留 Kp = 0.6、Ki = 1.5。`max_duty` 是归一化输出幅值上限，
 
 CMake 配置时以当前 Python 执行生成器。输入、Schema、生成脚本与当前 Git 引用列入重新配置依赖。只有内容变化时才更新文件。输出位于构建目录 generated 下，包括 fishbot/board_config.h、profile.h、mapping_profile.h 和 profile.sha256。签收开关无运行时解析或宏覆盖。生成配置摘要按三份 JSON 排序、紧凑编码并计算 SHA-256，固件还记录完整 Git 提交。无 Git 的试验构建显示 unknown，禁止用于资格出包。
 
-未签收时恒等置换仅保留 M1 至 M4 的插座顺序。四路通道掩码表示物理能力，不能授予运动许可。方向变换只在 Control 按配置执行。设备执行边界的 observe.c 另行拒绝所有非零占空比。
+未签收时恒等置换仅保留 M1 至 M4 的插座顺序。四路通道掩码表示物理能力，不能授予运动许可。方向变换只在 Control 按配置执行。
+[串口操控](station.md)仅申请短时速度，不能写入配置或改变签收状态。
+非零输出受[设备端许可和截止](safety.md)约束。
 
 [配置测试](../tests/host/config_test.py)独立复算编码器刻度、偏航上限和 PWM 时基，
 拒绝旧轮距、旧刻度、重复四倍频和旧载波。测试还逐对交换 24 根信号、逐对制造重号，

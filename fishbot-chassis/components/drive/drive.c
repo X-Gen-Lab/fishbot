@@ -52,6 +52,8 @@ static fb_group_t s_groups[2];
 static const int (*s_pins)[4];
 static fb_drive_faults_t s_faults;
 static bool s_live, s_interlocked;
+static uint64_t s_epoch;
+static bool s_epoch_active;
 static fb_off_observer_t s_observer;
 static bool s_pwm_retry, s_restore_retry;
 
@@ -115,6 +117,7 @@ static bool hold_low(unsigned i, unsigned leg, uint8_t phase) {
 
 /** \brief Used during startup, teardown and control. No short circuit. */
 static bool all_low(uint8_t phase) {
+    s_epoch_active = false;
     unsigned failed = 0;
     int first = ESP_OK;
     for (unsigned i = 0; i < FB_WHEEL_COUNT; ++i) {
@@ -138,7 +141,7 @@ bool fb_drive_off(void* ctx) {
  *  even at this boundary before switching active legs. Compare writes
  *  latch on the next timer empty. A force-low takes precedence immediately.
  */
-static bool apply(unsigned i, double duty) {
+static bool apply(unsigned i, double duty, uint64_t deadline_us) {
     fb_motor_t* motor = &s_motors[i];
     /* UP counts 0..499. Compare 500 has no falling edge at full scale. */
     unsigned ticks = (unsigned)(fabs(duty) * FB_DUTY_TICKS);
@@ -155,18 +158,15 @@ static bool apply(unsigned i, double duty) {
         return false;
     if (!hold_low(i, 1 - dir, FB_OFF_WRITE) ||
         mcpwm_comparator_set_compare_value(motor->compare, ticks) != ESP_OK ||
+        (deadline_us && (uint64_t)esp_timer_get_time() >= deadline_us) ||
         mcpwm_generator_set_force_level(motor->gen[dir], -1, true) != ESP_OK)
         return false;
     s_faults.applied_ticks[i] = (int16_t)(dir ? -(int)ticks : (int)ticks);
     return true;
 }
 
-bool fb_drive_write(void* ctx, unsigned socket, double duty) {
-    (void)ctx;
-    if (s_live && !s_interlocked && socket < FB_WHEEL_COUNT && isfinite(duty) &&
-        fabs(duty) <= 1 && fb_drive_accept_duty(duty) && apply(socket, duty))
-        return true;
-
+/** \brief Failure retires the current permit and latches all outputs off. */
+static bool reject(unsigned socket) {
     s_interlocked = true;
     if (socket < FB_WHEEL_COUNT)
         s_faults.write_failed_mask |= 1u << socket;
@@ -174,6 +174,31 @@ bool fb_drive_write(void* ctx, unsigned socket, double duty) {
      * controller's mandatory follow-up shutdown. */
     (void)all_low(FB_OFF_FALLBACK);
     return false;
+}
+
+bool fb_drive_write(void* ctx, unsigned socket, double duty) {
+    (void)ctx;
+    if (s_live && !s_interlocked && socket < FB_WHEEL_COUNT && isfinite(duty) &&
+        fabs(duty) <= 1 && fb_drive_accept_duty(duty) && apply(socket, duty, 0))
+        return true;
+    return reject(socket);
+}
+
+bool fb_drive_commit(unsigned socket, double duty, uint64_t arm_epoch,
+                     uint64_t deadline_us) {
+    if (duty == 0)
+        return fb_drive_write(NULL, socket, duty);
+    if (!s_live || s_interlocked || socket >= FB_WHEEL_COUNT ||
+        !isfinite(duty) || fabs(duty) > 1 ||
+        !fb_drive_commit_valid(arm_epoch, deadline_us, esp_timer_get_time()) ||
+        (s_epoch_active ? arm_epoch != s_epoch : arm_epoch <= s_epoch))
+        return reject(socket);
+    s_epoch = arm_epoch;
+    s_epoch_active = true;
+    if (!apply(socket, duty, deadline_us) ||
+        (uint64_t)esp_timer_get_time() >= deadline_us)
+        return reject(socket);
+    return true;
 }
 
 #define FB_CHECK(call)                                                         \

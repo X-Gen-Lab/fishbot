@@ -33,7 +33,7 @@ GRAPH = {
     "panel": ("common", "board esp_timer freertos log"),
     "chassis": ("common", "board drive sensing control motion panel freertos "
                 "esp_timer esp_system esp_app_format heap log esp_hw_support "
-                "mbedtls"),
+                "mbedtls esp_driver_uart"),
     "main": ("", "chassis"),
 }
 
@@ -194,6 +194,9 @@ def interlock(symbols, write, policy):
         fb_chassis_health fb_chassis_next_event fb_telemetry_identity
         fb_telemetry_sample fb_telemetry_health fb_telemetry_event
         fb_board_open fb_drive_off fb_drive_write fb_drive_accept_duty
+        fb_drive_commit fb_drive_commit_valid fb_serial_start
+        fb_command_decode fb_command_fresh fb_chassis_enable fb_chassis_drive
+        fb_chassis_stop uart_driver_install uart_read_bytes
         fb_panel_draw fb_sensors_step mcpwm_new_timer pcnt_new_unit
         adc_oneshot_read i2c_master_transmit_receive rmt_new_rx_channel
         esp_timer_start_periodic_at
@@ -218,10 +221,60 @@ def interlock(symbols, write, policy):
             ("retw.n", "")], "unreviewed device duty policy")
 
 
+def drive_code(elf):
+    # The generic Xtensa disassembler interprets S3's saltu as excw.
+    return tuple(run("xtensa-esp32s3-elf-objdump", "--disassemble=" + name, elf)
+                 for name in ("fb_drive_commit", "fb_drive_commit_valid"))
+
+
+def serial_interlock(commit, permit):
+    # The S3 build delegates zero to the existing zero-only path. Nonzero
+    # output needs a fresh clock read, the permit result and an epoch check.
+    # GCC branches to the same reject block for bad duty and invalid permit.
+    prefix, _, tail = commit.partition("<fb_drive_commit_valid>")
+    guard = re.match(r"\n[^\n]*\bbeqz(?:\.n)?\s+a10, (\w+) ", tail)
+    require(guard and re.search(r"\bcall8\s+\w+ $", prefix)
+            and re.search(r"\bbgei\s+a10, 1, " + guard[1] + " ", prefix)
+            and re.search(r"\bcall8\s+\w+ <fb_drive_write>", prefix)
+            and "<esp_timer_get_time>" in prefix
+            and "<apply>" not in prefix, "missing or unused output permit")
+    epoch, _, applied = tail.partition("<apply>")
+    require("<s_epoch_active>" in epoch and "<s_epoch>" in epoch
+            and "<all_low>" in epoch and "<all_low>" in applied
+            and "<esp_timer_get_time>" in applied,
+            "missing epoch, shutdown or clock check")
+
+    # Pin the reviewed GCC 15 instruction sequence, omitting only relocations.
+    # a2:a3 is the epoch, a4:a5 the deadline, a6:a7 the signed clock.
+    body = re.findall(r"^[0-9a-f]+:\s+[0-9a-f]+[ \t]+(\S+)[ \t]*(.*)$",
+                      permit, re.M)
+    sequence = []
+    for op, args in body:
+        args = re.sub(r"\w+ <fb_drive_commit_valid\+(0x\w+)>", r"\1", args)
+        literal = re.fullmatch(r"a8, \w+ <[^>]+> \((\w+) <[^>]+>\)", args)
+        if op == "l32r" and literal:
+            args = f"a8, {int(literal[1], 16)}"
+        sequence.append((op, args))
+    require(sequence == [
+        ("entry", "a1, 32"), ("or", "a2, a2, a3"), ("srai", "a9, a7, 31"),
+        ("movi.n", "a8, 1"), ("addi.n", "a9, a9, 1"),
+        ("moveqz", "a8, a2, a2"), ("and", "a8, a8, a9"), ("movi.n", "a9, 1"),
+        ("bltu", "a7, a5, 0x20"), ("bne", "a5, a7, 0x1e"),
+        ("bltu", "a6, a4, 0x20"), ("movi.n", "a9, 0"),
+        ("and", "a2, a8, a9"), ("bnone", "a8, a9, 0x3f"),
+        ("saltu", "a8, a4, a6"), ("sub", "a5, a5, a7"),
+        ("sub", "a4, a4, a6"), ("movi.n", "a2, 1"),
+        ("bne", "a5, a8, 0x3a"), ("l32r", "a8, 250000"),
+        ("bgeu", "a8, a4, 0x3c"), ("movi.n", "a2, 0"),
+        ("extui", "a2, a2, 0, 8"), ("retw.n", "")],
+        "unreviewed epoch or deadline policy")
+
+
 def link(elf, link_map, settings):
     symbols = {line.split()[-1] for line in run(
         "xtensa-esp-elf-nm", "--defined-only", elf).splitlines() if line}
     write, policy = (run("xtensa-esp-elf-objdump", "--disassemble=" + name, elf)
                      for name in ("fb_drive_write", "fb_drive_accept_duty"))
     interlock(symbols, write, policy)
+    serial_interlock(*drive_code(elf))
     return verify_path(elf, link_map, settings)

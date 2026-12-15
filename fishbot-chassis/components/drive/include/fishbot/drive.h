@@ -48,13 +48,25 @@ bool fb_drive_close(void);
  */
 void fb_drive_sample(fb_feedback_t* sample);
 
-/** \brief Single control worker only. Cannot re-enable after a write fault.
+/** \brief Unpermitted path. The device accepts zero duty only.
  *  \param[in] ctx Unused, may be NULL.
  *  \param[in] socket Zero-based physical connector.
- *  \param[in] duty Finite fraction in [-1,1]. Observe accepts zero only.
+ *  \param[in] duty Requested fraction. Nonzero latches a write fault.
  *  \return False aborts the transaction and attempts shutdown on all outputs.
  */
 bool fb_drive_write(void* ctx, unsigned socket, double duty);
+
+/** \brief Commit one output under Control's current run permit.
+ *  Only the sole control worker may call after checking RUN and revocation.
+ *  Arguments are copied by value. Zero duty never requires a permit.
+ *  \param[in] socket Zero-based physical connector.
+ *  \param[in] duty Signed finite fraction in [-1,1].
+ *  \param[in] arm_epoch Active nonzero epoch. Global off retires it.
+ *  \param[in] deadline_us Exclusive monotonic deadline, at most 250 ms ahead.
+ *  \return False latches the error and attempts shutdown of all outputs.
+ */
+bool fb_drive_commit(unsigned socket, double duty, uint64_t arm_epoch,
+                     uint64_t deadline_us);
 
 /** \brief Force all eight outputs low without stopping at the first error.
  *  \return True only for a live driver and successful SDK calls.

@@ -6,11 +6,26 @@
 诊断任务在原有文本旁输出结构化记录。PC 端可离线回放原始字节、查看波形、
 定位首故障和关断重试，并将测量与外部标定证据分开审核。
 
-**实机固件固定 Observe，commissioned=false，禁止实物运动。**
-本版按[上游调试记录](docs/migration.md)配置速度规划和 1 kHz MCPWM，
-没有手动驾驶入口。只有 Host 和 SIL 可以使用合成签收。
+本版采用本机串口控制（`serial`），按[上游调试记录](docs/migration.md)
+配置速度规划和 1 kHz MCPWM。上电和连接时保持静止，按住方向键才请求速度。
+操控会话与个体标定分开，`commissioned=false` 表示标定未签收。
 M2 曾未起转，后续悬空复验未复现，原因仍不明。声呐异常和 GPIO3、46
 复位期间的电平仍须实物确认。
+
+## 打开 PC 工作台
+
+在本目录使用 Python 3.12 运行以下命令。
+
+~~~bash
+python -m pip install -r requirements.txt
+python -B -m tools.station
+~~~
+
+浏览器打开 [本机工作台](http://127.0.0.1:8765/)，选择设备端口
+（例如 `COM5`）并连接。可查看四轮反馈、录制和回放波形。
+有动力试验前按[验收矩阵](docs/hardware_acceptance.md)复核 H01、H02、H03a。
+按键、停止行为和协议见[工作台说明](docs/station.md)。
+切换到下方只读工具前先断开工作台的串口。
 
 ## 从串口取得第一份报告
 
@@ -61,7 +76,7 @@ ctest --test-dir build-host --output-on-failure --no-tests=error
 | 复验、故障注入及工件归档 | [验证](docs/verification.md) · [构建](docs/build.md) |
 | 采集与分析 | [协议与向量](docs/telemetry.md) · [采集及回放](docs/capture.md) · [指标与图表](docs/analysis.md) |
 | 设备标定和实物证据 | [标定工具](tests/acceptance/calibration/) · [硬件验收矩阵](docs/hardware_acceptance.md) |
-| V1.1 的 AI 开发、真机闭环与独立复验 | [执行方案](docs/v1_1_plan.md) |
+| V1.1 初始范围与复验安排 | [历史执行方案](docs/v1_1_plan.md) |
 | 参考修订和范围变化 | [迁移](docs/migration.md) |
 
 发布资格按同一提交的独立证据审查，不能由 README、构建通过或单条 CI 结果代替。

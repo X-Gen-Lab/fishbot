@@ -33,6 +33,7 @@ typedef struct {
 } esp_app_desc_t;
 
 enum { ESP_OK, ESP_TIMER_TASK, MALLOC_CAP_INTERNAL, pdPASS, pdTRUE };
+enum { UART_NUM_0 = 0 };
 enum { PSA_SUCCESS = 0, PSA_ALG_SHA_256 = 0x02000009 };
 #define portMAX_DELAY                UINT32_MAX
 #define portMUX_INITIALIZER_UNLOCKED PTHREAD_MUTEX_INITIALIZER
@@ -60,6 +61,12 @@ TaskHandle_t xTaskGetCurrentTaskHandle(void);
 void xTaskNotifyGive(TaskHandle_t task);
 unsigned ulTaskNotifyTake(int clear, unsigned wait);
 void vTaskDelay(unsigned ms);
+void vTaskDelete(TaskHandle_t task);
+esp_err_t uart_driver_install(int port, int rx, int tx, int queue_size,
+                              void* queue, int flags);
+esp_err_t uart_driver_delete(int port);
+esp_err_t uart_flush_input(int port);
+int uart_read_bytes(int port, void* buffer, uint32_t length, TickType_t wait);
 int xTaskDelayUntil(TickType_t* last, unsigned ms);
 TickType_t xTaskGetTickCount(void);
 int64_t esp_timer_get_time(void);

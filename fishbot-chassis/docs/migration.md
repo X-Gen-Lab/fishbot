@@ -14,11 +14,11 @@
 | ports/esp_idf/drive、driver_test | board/drive、逐点申请与释放、通道故障、模计数和全关断的 SDK Mock |
 | sensing、sensors.c、tests/sensors | sensing 纯解析与 ADC、RMT、IMU，board 持有 I²C，chassis 编排，分别注入总线、队列、传感器和任务错误 |
 | motion、control、tests/motion、tests/control、low_speed | 同名生产组件，保留 PI、低速、协方差、18 万周期及断联测试。新旧规划参数分别验证 |
-| src/app、tests/app、microros 的本地合同 | chassis 保留 24 排列、撤销、会话、邮箱、截止、启动和快照。通信实体及协议不属于本次产品 |
+| src/app、tests/app、microros 的本地合同 | chassis 保留 24 排列、撤销、会话、邮箱、截止、启动和快照。未移植 micro-ROS 通信实体及协议 |
 | panel、preview、frames | panel 消费只读值，回归像素与传输，通信页改诊断页 |
 | simulation、sil_metrics、replay | tests/sil 使用生产控制与独立动力学、固定种子、双跑和故障判据 |
 | tests/acceptance | 保留 T07/T08 离线计算与失败向量，空 CSV 不是实测资料 |
-| ros2、integrations、agent、mobile、网络、烧写与 brownout | 范围排除。不构建远程授权、桥接、导航、实板写入或移动控制，不以本地 Mock 代替这些测试 |
+| ros2、integrations、agent、mobile、网络、烧写与 brownout | 范围排除。未移植远程授权、桥接、导航、烧写或移动端控制。PC 采用独立的[本机串口协议](station.md) |
 
 ## 本版从上游 V4 采用的参数
 
@@ -29,7 +29,7 @@
   [改用手动档](https://github.com/X-Gen-Lab/xplat-fishbot/blob/71c2148ec2cdcb059846a2f64bdff229a43ab7e3/src/app/control_loop.c#L193-L221)。
   本版静态采用该档的[规划参数](https://github.com/X-Gen-Lab/xplat-fishbot/blob/71c2148ec2cdcb059846a2f64bdff229a43ab7e3/src/app/profile.h#L18-L21)，
   平移和单轮速度上限 0.311 m/s，偏航 1.582697 rad/s，加减速 2.5 m/s²，
-  Jerk 170 m/s³。设备没有模式切换或手动驾驶入口。
+  Jerk 170 m/s³。设备仅使用 serial 模式。
 - 上游[独立 Mobile 启动分支](https://github.com/X-Gen-Lab/xplat-fishbot/blob/71c2148ec2cdcb059846a2f64bdff229a43ab7e3/src/app/app.c#L53-L57)
   使用 [1 kHz 载波](https://github.com/X-Gen-Lab/xplat-fishbot/blob/71c2148ec2cdcb059846a2f64bdff229a43ab7e3/ports/esp_idf/drive.c#L195-L201)，
   其他固件使用 20 kHz。本版 MCPWM 固定为 1 kHz，每周期 500 格。
@@ -38,8 +38,8 @@
 用名义刻度换算满输出轮速，最慢轮向下取整得到 0.311 m/s。
 试验未覆盖反向、横移或地面负载。上游的手动 PID、前馈、可调占空比、
 500 ms 指令寿命和电源授权条件均未移植。本版将 PI 占空比幅值上限从
-0.15 改为 1.0，保留增益 0.6/1.5、命令寿命上限 250 ms 和 Observe
-禁能策略。旧限幅另在相同 X 型几何下回归。
+0.15 改为 1.0，保留增益 0.6/1.5 和控制器命令寿命上限 250 ms。
+串口命令自设备采样端点起 200 ms 过期。旧限幅另在相同 X 型几何下回归。
 
 本仓[历史配置 `d92be07`](https://github.com/X-Gen-Lab/fishbot/tree/d92be0750ae9d28c51961f04682418bf3c8be953/fishbot-chassis/config)
 只作主机回归对照，见[双档复验](control.md)。逐次写入复核撤销和寿命、

@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "drive.c" "observe.c"
+    SRCS "drive.c" "observe.c" "permit.c"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "${FB_GENERATED_DIR}"
     REQUIRES common

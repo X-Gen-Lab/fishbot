@@ -29,6 +29,9 @@ def identity(build):
                                      text=True, cwd=root).strip()
     require(re.fullmatch("[0-9a-f]{40}", commit), "unknown source commit")
     inputs = {k: configure.decode(root / f"config/{k}.json") for k in configure.NAMES}
+    require(inputs["chassis"]["mode"] == "serial" and
+            inputs["calibration"]["commissioned"] is False,
+            "unexpected product mode or calibration approval")
     generated = configure.render(inputs, commit)
     for name in ("profile.h", "profile.sha256"):
         require((build / "generated" / name).read_bytes() == generated[name].encode(),
@@ -108,7 +111,7 @@ def health(row):
 def check_frames(text, commit, profile, reports):
     expected = dict(device_id=None, git=commit, config=profile, fw=VERSION,
                     sdk="v6.1.1", board="4WD V2", period_us=PERIOD_US,
-                    mode=0, commissioned=False)
+                    mode=1, commissioned=False)
     counts = Counter()
     timeline = list(reports)
     slots = [(pos, "text") for pos, _, _ in reports]
@@ -169,19 +172,21 @@ def check(text, commit, profile):
     # Reject unsafe evidence even if the outer timeout cut a report short.
     require(not re.search(r"Guru Meditation|abort\(\)|assert failed|"
                           r"timing: first=|watchdog got triggered|"
+                          r"E \(\d+\) serial: |serial: ready=0|"
                           r"control: state=[2-9]|(?:write|write_fail_mask|"
                           r"off_failed|off_failures|off_mask|hw_api_failures|"
                           r"commissioned|timing_faults|missed|reason|overrun)"
                           r"=[1-9]", text), "fault or unsafe state")
     # Parse only product diagnostics. Driver logs can interleave on CPU0.
     records = list(re.finditer(
-        r"^I \(\d+\) ((?:board|chassis|control|drive|sensing|timing): "
+        r"^I \(\d+\) ((?:board|chassis|control|drive|sensing|timing|serial): "
         r"[^\r\n]*)\r?\n", text, re.M))
     startup = [
         f"board: 4WD V2 fw={VERSION} sdk=v6.1.1 i2c=1 config={profile}",
         f"board: source={commit}",
-        "chassis: mode=observe commissioned=0 period_us=10000",
+        "chassis: mode=serial commissioned=0 period_us=10000",
         "drive: open=1", "sensing: resources=0 service=1",
+        "serial: ready=1",
     ]
     require([r[1] for r in records[:len(startup)]] == startup,
             "incorrect startup or identity")
@@ -249,6 +254,10 @@ def challenge(text, commit, profile):
         ("first_write=0", "first_write=4"),
     ]
     reject("old startup", text.replace(f"fw={VERSION}", "fw=1.0.0", 1))
+    reject("wrong mode", text.replace("mode=serial", "mode=observe", 1))
+    reject("inactive receiver", text.replace("serial: ready=1",
+                                             "serial: ready=0", 1))
+    reject("receiver failure", text + "\nE (5000) serial: RX failed\n")
     before, marker, running = text.partition("chassis: boot=3 ")
     reject("cycle count", before + marker + re.sub(
         r"observations=\d+", "observations=0", running, count=1))
@@ -268,16 +277,22 @@ def challenge(text, commit, profile):
     # Flip a field in one middle record and repair its CRC to exercise
     # semantic checks independently of the framing checks.
     header = struct.calcsize("<BBHQIQ")
+    mode = header + struct.calcsize("<16s40s64s12s24s12sI")
     flags = header + struct.calcsize("<I5Q4I4f2I5B")
+    ticks = flags + struct.calcsize("<H5B")
     mutations = [
         ("bad CRC", "sample", -1, 1),
         ("old version", "identity", header + 16 + 40 + 64 + 2, 1),
+        ("legacy FB1 mode", "identity", mode, 1),
+        ("false approval", "identity", mode + 1, 1),
         ("other boot", "sample", 4, 1),
         ("wrong cycle", "sample", header, 1),
-        ("missing off", "sample", flags, 1 << 5),
+        ("missing off request", "sample", flags, 1 << 4),
+        ("not disabled", "sample", flags, 1 << 5),
         ("permission", "sample", flags + 1, 1 << 1),
         ("physical off", "sample", flags + 1, 1 << 2),
         ("write", "sample", flags + 3, 8),
+        ("nonzero compare", "sample", ticks + 6, 1),
         ("missed", "health", header + 4, 1),
         ("event gap", "event", header, 1),
         ("virtual reading", "event", header + struct.calcsize("<IQI2B"), 1),
@@ -331,7 +346,7 @@ def run(build, log):
     cycles = check(text, commit, profile)
     rejected = challenge(text, commit, profile)
     counts = Counter(row["kind"] for _, _, row in frames(text))
-    print(f"PASS virtual Observe: {len(cycles)} reports, cycles "
+    print(f"PASS virtual serial idle: {len(cycles)} reports, cycles "
           f"{cycles[0]}..{cycles[-1]}, FB1 {dict(counts)}, "
           f"{rejected} rejected mutations, log={log}")
 

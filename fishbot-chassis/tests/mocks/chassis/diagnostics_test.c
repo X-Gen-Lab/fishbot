@@ -114,6 +114,8 @@ size_t fb_test_write(const void* data, size_t size, size_t count,
         bool unknown = scenario("missing-id") || scenario("hash-init") ||
                        scenario("hash-failed");
         assert(!phase);
+        if (scenario("rx-start") || scenario("zero"))
+            assert(octet(line, 24 + 172) == (scenario("zero") ? 1u : 0u));
         for (unsigned i = 0; i < 16; ++i)
             assert(octet(line, 24 + i) == (unknown ? 0u : i + 1));
     } else if (kind == 2) {

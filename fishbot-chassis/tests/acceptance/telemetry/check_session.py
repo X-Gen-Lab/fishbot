@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from uuid import UUID
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from tools.telemetry import VERSION
+from tools.telemetry import MODE_IDS, VERSION
 from tools.telemetry.analysis import AGE_US, analyze
 from tools.telemetry.archive import digest, verify
 from tools.telemetry.export import frame_index, normalize
@@ -51,7 +51,8 @@ def build_identity(path, device, readback):
     require(manifest.name == "build-manifest.json", "expected build manifest")
     data = json.loads(manifest.read_bytes(), object_pairs_hook=unique)
     require(data["project"] == "fishbot_chassis" and data["target"] == "esp32s3"
-            and data["version"] == VERSION and data["mode"] == "observe"
+            and data["version"] == VERSION
+            and isinstance(data["mode"], str) and data["mode"] in MODE_IDS
             and data["commissioned"] is False
             and data["physical_shutdown"] == "NOT_VERIFIED"
             and data["sdk"]["version"] == "v6.1.1", "unexpected build profile")
@@ -75,7 +76,8 @@ def build_identity(path, device, readback):
                     f"invalid SHA256SUMS for {name}")
     return dict(device_id=device, git=data["commit"],
                 config=data["config_sha256"], fw=VERSION, sdk="v6.1.1",
-                board="4WD V2", period_us=PERIOD, mode=0, commissioned=0)
+                board="4WD V2", period_us=PERIOD,
+                mode=MODE_IDS[data["mode"]], commissioned=0)
 
 
 def archives(source, replay, expected):

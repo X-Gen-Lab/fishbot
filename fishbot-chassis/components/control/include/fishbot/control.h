@@ -62,6 +62,7 @@ typedef struct {
     uint32_t commit_us; /* Output phase including off retries in this step. */
     bool commit_valid;  /* False on clock rewind. */
     bool baseline, disabled, odom_valid;
+    bool local_control; /* Startup policy only. ARM is still required. */
     bool off_failed, timing_failed, overrun; /* sticky within one release */
     uint32_t off_failures, timing_faults;
     unsigned fault_write_mask;
@@ -110,6 +111,18 @@ bool fb_command_window(fb_request_t* r, uint64_t issued, uint64_t epoch_now,
  */
 void fb_control_init(fb_controller_t* c, const fb_calibration_t* cfg,
                      uint32_t boot_id);
+
+/**
+ * \brief           Initialize local serial control at rest.
+ * \param[out]      c: Exclusive controller, retained by the local worker.
+ * \param[in]       cfg: Borrowed profile copied with commissioning intact.
+ * \param[in]       boot_id: Nonzero ID never reused across worker resets.
+ * \note            Invalid configuration or zero ID latches FB_BAD_CONFIG.
+ *                  A fresh zero ARM and a subsequent DRIVE with a higher
+ *                  sequence number are required before any motion.
+ */
+void fb_control_init_local(fb_controller_t* c, const fb_calibration_t* cfg,
+                           uint32_t boot_id);
 
 /**
  * \brief           Retune the PI between steps on the exclusive worker.

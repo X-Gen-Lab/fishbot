@@ -12,6 +12,7 @@
 #include "mailbox.h"
 #include "mock_sdk.h"
 #include "profile.h"
+#include "serial.h"
 #include <setjmp.h>
 #include <stdarg.h>
 #include <string.h>
@@ -192,6 +193,25 @@ fb_drive_faults_t fb_drive_faults(void) {
     fb_test_unlocked();
     assert(!s_in_service);
     return s_driver;
+}
+
+bool fb_serial_start(uint64_t boot_id) {
+    /* No serial input in these startup cases. Exercise idle boot only. */
+    if (fail("rx-start"))
+        return false;
+    if (boot_id)
+        fb_chassis_session(boot_id);
+    return true;
+}
+
+bool fb_drive_commit(unsigned socket, double duty, uint64_t arm_epoch,
+                     uint64_t deadline_us) {
+    (void)socket;
+    (void)duty;
+    (void)arm_epoch;
+    (void)deadline_us;
+    assert(false && "unsolicited output on a silent serial link");
+    return false;
 }
 
 bool fb_drive_write(void* ctx, unsigned socket, double duty) {
@@ -1095,7 +1115,8 @@ static bool stream_case(void) {
     return fail("zero") || !strncmp(s_case, "missing", 7) || fail("stale") ||
            fail("backlog") || fail("retries") || fail("overflow") ||
            fail("wrap") || fail("sensor") || fail("slow-uart") ||
-           fail("short-write") || fail("hash-init") || fail("hash-failed");
+           fail("short-write") || fail("hash-init") || fail("hash-failed") ||
+           fail("rx-start");
 }
 
 int main(int argc, char** argv) {

@@ -47,10 +47,10 @@ def validate(inputs):
         raise ValueError("GPIO overlap or reserved pin")
     if digest(b) != V2:
         raise ValueError("unreviewed V2 wiring or resource change")
-    if (cal["commissioned"] is not False or cfg["mode"] != "observe"
+    if (cal["commissioned"] is not False or cfg["mode"] != "serial"
             or cfg["chassis"] != "mecanum_x"
             or any(v is not None for v in cal["wheel_positions"])):
-        raise ValueError("unverified vehicle must remain in Observe")
+        raise ValueError("invalid serial profile or unverified calibration")
     u = cfg["control"]
     if u["max_feedback_mps"] <= u["wheel_mps"]:
         raise ValueError("invalid feedback envelope")
@@ -125,7 +125,7 @@ def generate(out):
         if not dest.exists() or dest.read_bytes() != body.encode():
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(body.encode())
-    print("FishBot Observe", digest(inputs))
+    print("FishBot serial", digest(inputs))
 
 
 if __name__ == "__main__":

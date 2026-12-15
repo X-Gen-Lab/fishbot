@@ -3,6 +3,7 @@
  * \brief Sole CPU1 controller, encoder and motor owner after handoff.
  */
 #include "chassis_internal.h"
+#include "diagnostics.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "fishbot/drive.h"
@@ -24,7 +25,14 @@ bool fb_chassis_prepare(void) {
     if (s_board_profile.commissioned || s_board_mapping.verified ||
         !fb_map_calibration(&s_board_mapping, &s_board_profile, &logical))
         return false;
-    fb_control_init(&s_owner, &logical, 0);
+    uint64_t nonce = fb_chassis_link_id();
+    uint32_t boot = (uint32_t)(nonce >> 32);
+    if (!boot)
+        boot = (uint32_t)nonce;
+    if (boot)
+        fb_control_init_local(&s_owner, &logical, boot);
+    else
+        fb_control_init(&s_owner, &logical, 0);
     return s_owner.state == FB_BOOT;
 }
 
@@ -41,7 +49,11 @@ static void release_control(void* arg) {
 
 /** \brief Direction was applied once by Control. This maps only the socket. */
 static bool write_wheel(void* ctx, unsigned wheel, double duty) {
-    return fb_drive_write(ctx, fb_map_socket(&s_board_mapping, wheel), duty);
+    if (s_owner.state != FB_RUN || !s_owner.local_control ||
+        !s_owner.arm_epoch || fb_mailbox_cancelled(ctx))
+        return false;
+    return fb_drive_commit(fb_map_socket(&s_board_mapping, wheel), duty,
+                           s_owner.arm_epoch, s_owner.deadline);
 }
 
 static const fb_actuator_t s_actuator = {NULL, clock_us, fb_mailbox_cancelled,

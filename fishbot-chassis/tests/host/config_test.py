@@ -58,7 +58,8 @@ def reject(doc):
 
 
 for field, value in [
-    ("chassis.mode", "fixture"), ("chassis.mode", "chassis"),
+    ("chassis.mode", "observe"), ("chassis.mode", "fixture"),
+    ("chassis.mode", "chassis"),
     ("chassis.mode", "sil"), ("chassis.schema", 2),
     ("chassis.chassis", "differential"), ("chassis.chassis", "mecanum_o"),
     ("chassis.period_us", 10001), ("chassis.commissioned", True),

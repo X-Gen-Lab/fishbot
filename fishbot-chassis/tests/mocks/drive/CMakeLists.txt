@@ -22,7 +22,12 @@ foreach(
 endforeach()
 
 foreach(test IN ITEMS mock_drive mock_observe mock_off_events mock_off_limits)
-    add_executable(${test} "${test}.c" mock_idf.c)
+    add_executable(
+        ${test}
+        "${test}.c"
+        mock_idf.c
+        "${components}/drive/permit.c"
+    )
     if(test STREQUAL "mock_off_limits")
         # Include each source in a separate TU to seed its private count.
         target_sources(

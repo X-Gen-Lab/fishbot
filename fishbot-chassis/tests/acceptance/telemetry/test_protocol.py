@@ -94,6 +94,8 @@ class FrameTest(unittest.TestCase):
             (ID, 16, "B", 0, "identity_text"),
             (ID, 16, "B", ord("z"), "identity_fields"),
             (ID, 172, "B", 2, "field_range"),
+            (ID, 172, "B", 255, "field_range"),
+            (ID, 173, "B", 2, "field_range"),
             (SAMPLE, 60, "f", float("nan"), "non_finite"),
             (SAMPLE, 188, "f", float("nan"), "non_finite"),
             (SAMPLE, 192, "f", float("inf"), "non_finite"),
@@ -148,6 +150,15 @@ class FrameTest(unittest.TestCase):
 
 
 class StreamTest(unittest.TestCase):
+    def test_mode_change_starts_new_segment(self):
+        data = payload(ID)
+        data[172] = 1
+        serial = envelope(1, data, 2, 2_000_000)
+        rows = decode(stream(ID, serial), step=1)
+        self.assertEqual([r["mode"] for r in rows], [0, 1])
+        self.assertEqual([r["segment"] for r in rows], [0, 1])
+        self.assertEqual(rows[1]["quality"], ["identity_change"])
+
     def test_chunk_invariance_and_offsets(self):
         raw = (b"\xffnoise\r\n" + ID + b"\r\n\n" + stream(SAMPLE, b"@FB1 !")
                + REPORT + stream(EVENT) + HEALTH)
@@ -212,6 +223,32 @@ class StreamTest(unittest.TestCase):
 
 
 class LegacyTest(unittest.TestCase):
+    def test_startup_mode_must_match_frame(self):
+        actual = GOLDEN[0][1]
+        text = (TEXT.replace(b"1.0.0", b"1.1.0")
+                .replace(b"a" * 64, actual["config"].encode())
+                .replace(b"b" * 40, actual["git"].encode()))
+        serial_text = text.replace(b"mode=observe", b"mode=serial")
+        data = payload(ID)
+        data[172] = 1
+        serial = envelope(1, data)
+        for label, startup, frame, other in (
+                ("observe", text, ID, serial),
+                ("serial", serial_text, serial, ID)):
+            with self.subTest(mode=label):
+                rows = decode(startup + stream(frame), step=1)
+                self.assertEqual(rows[-2]["mode"], label)
+                self.assertEqual(rows[-1]["segment"], 0)
+                changed = decode(startup + stream(other))[-1]
+                self.assertEqual(changed["segment"], 1)
+                self.assertIn("source_change", changed["quality"])
+                mode_line = startup.splitlines(keepends=True)[-1]
+                late = decode(stream(other) + mode_line)[-1]
+                self.assertEqual(late["segment"], 1)
+                self.assertIn("identity_change", late["quality"])
+        bad = decode(text.replace(b"mode=observe", b"mode=unknown"))
+        self.assertEqual(bad[-1]["code"], "legacy_identity_fields")
+
     def test_text_has_no_invented_raw_measurements(self):
         rows = decode(TEXT + REPORT)
         info, row = rows[2], rows[-1]

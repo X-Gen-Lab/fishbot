@@ -100,10 +100,10 @@ bool fb_chassis_read(fb_snapshot_t* out) {
         out->valid = 0;
         out->odom_valid = out->imu_fused = false;
     }
-    out->permitted = !retrying && fresh && out->commissioned &&
-                     out->arm_epoch &&
-                     (out->state == FB_RUN || out->state == FB_ARMED) &&
-                     now < out->deadline && fb_mailbox_current(epoch);
+    out->permitted =
+        !retrying && fresh && (out->commissioned || out->local_control) &&
+        out->arm_epoch && (out->state == FB_RUN || out->state == FB_ARMED) &&
+        now < out->deadline && fb_mailbox_current(epoch);
     return fresh;
 }
 
@@ -170,6 +170,7 @@ void fb_chassis_publish(fb_controller_t* c, const fb_feedback_t* sample,
         .write_mask = c->write_mask,
         .valid = c->odom_valid ? sample->valid : 0,
         .commissioned = c->cfg.commissioned,
+        .local_control = c->local_control,
         .pose = c->pose,
         .twist = c->twist,
     };

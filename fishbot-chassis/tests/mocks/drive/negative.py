@@ -21,8 +21,10 @@ def reject(test, source, original, replacement, expected):
                            encoding="utf-8")
         sources = [variant, HERE / f"{test}.c", HERE / "mock_idf.c",
                    COMPONENTS / "board/board.c"]
-        if source == "observe.c":
-            sources.append(DRIVE / "drive.c")
+        units = ["drive.c", "permit.c"]
+        if test == "mock_observe":
+            units.append("observe.c")
+        sources.extend(DRIVE / name for name in units if name != source)
         includes = [HERE, generated, shims, DRIVE, DRIVE / "include",
                     COMPONENTS / "board/include", COMPONENTS / "common/include"]
         binary = Path(tmp) / "mutant"
@@ -43,6 +45,14 @@ def reject(test, source, original, replacement, expected):
 if __name__ == "__main__":
     reject("mock_observe", "observe.c", "return duty == 0.0;",
            "return duty <= 1.0;", "!fb_drive_write(NULL, i, rejected[j])")
+    reject("mock_observe", "permit.c", "deadline_us > now",
+           "deadline_us >= now", "!fb_drive_commit_valid(1, 1000, 1000)")
+    reject("mock_observe", "permit.c", "now <= 250000",
+           "now <= 250001", "!fb_drive_commit_valid(1, 251001, 1000)")
+    reject("mock_observe", "drive.c", "arm_epoch <= s_epoch",
+           "arm_epoch < s_epoch", "!fb_drive_commit(i, duty, epoch")
+    reject("mock_observe", "drive.c", "(deadline_us && (uint64_t)",
+           "(false && (uint64_t)", "fb_mock.release_calls == before")
     reject("mock_drive", "drive.c", "failed |= 1u << i;",
            "failed |= 1u << i; break;",
            "fb_mock.force_calls == 8")

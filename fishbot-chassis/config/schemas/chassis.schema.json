@@ -14,7 +14,7 @@
       "const": 1
     },
     "mode": {
-      "const": "observe"
+      "const": "serial"
     },
     "chassis": {
       "const": "mecanum_x"

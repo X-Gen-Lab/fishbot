@@ -53,6 +53,10 @@ def check(build, export):
                  "partitions.csv", "tools/sdk.lock.json", "tools/idf-python.lock"):
         files[name] = (root / name).read_bytes()
     inputs = configure.read_inputs()
+    mode = inputs["chassis"]["mode"]
+    commissioned = inputs["calibration"]["commissioned"]
+    require(mode == "serial" and commissioned is False,
+            "unexpected product mode or calibration approval")
     profile = configure.digest(inputs)
     for name, body in configure.render(inputs, commit).items():
         data = (build / "generated" / name).read_bytes()
@@ -79,7 +83,7 @@ def check(build, export):
     files["partition-table.bin"] = files[TABLE]
     manifest = {
         "project": APP, "version": desc["project_version"], "commit": commit,
-        "target": desc["target"], "mode": "observe", "commissioned": False,
+        "target": desc["target"], "mode": mode, "commissioned": commissioned,
         "config_sha256": profile, "sdkconfig_sha256": sha256(files["sdkconfig"]).hexdigest(),
         "sdk_url": "https://github.com/espressif/esp-idf.git",
         "sdk": json.loads(files["tools/sdk.lock.json"]),

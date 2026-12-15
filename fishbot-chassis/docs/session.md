@@ -27,6 +27,8 @@ python -B tests/acceptance/telemetry/check_session.py \
   两份清单的采集 ID、连接、父清单摘要、逐文件大小和 SHA-256 必须一致。
   工具还会在临时目录用 997 字节分块重解码和重新导出，再核对各文件。
 - 交叉检查 [FB1](telemetry.md) 身份、Git、板型、SDK、版本、配置和设备摘要。
+  模式须与工件清单一致。当前 serial 对应 1，历史 observe 对应 0。
+  静态复测期间两者均须无许可、未签收。
   传入工件目录时核对应用字节、清单及二者在 `SHA256SUMS` 中的条目。
   也可只传 `build-manifest.json`，此时仅比对清单声明和外部读回摘要，
   输出 `package_checked=false`。摘要一致不能独立鉴别记录或仪器来源。
