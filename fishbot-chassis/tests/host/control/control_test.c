@@ -405,6 +405,120 @@ static void local_progress(void) {
     puts("PASS local delayed start, sustained counts and single-wheel loss");
 }
 
+/** \brief One count per seven or eight releases at nominal 1 mm/s. */
+static void local_crawl(void) {
+    for (int sign = -1; sign <= 1; sign += 2) {
+        fb_rig_t r;
+        arm_local(&r);
+        for (unsigned n = 0; n < 200; ++n) {
+            /* 10,000 nm per release and 76,159 nm per count. */
+            if (n && n * 10000 / 76159 != (n - 1) * 10000 / 76159)
+                for (unsigned i = 0; i < 4; ++i)
+                    r.f.count[i] += sign * r.c.cfg.encoder_sign[i];
+            send(&r, sign * .001);
+            step(&r);
+            assert(r.c.state == FB_RUN && r.writes == 4);
+            for (unsigned i = 0; i < 4; ++i) {
+                double mag = sign * r.c.cfg.motor_sign[i] * r.requested[i];
+                assert(mag >= 0 && mag <= r.c.cfg.serial_start_duty);
+                assert(!r.c.stall_us[i] && sign * r.c.measured[i] >= 0);
+            }
+        }
+    }
+    puts("PASS local bidirectional 1 mm/s quantized feedback");
+}
+
+/** \brief Independent wheel correction, coast, reverse and re-arm. */
+static void local_trim(void) {
+    for (int sign = -1; sign <= 1; sign += 2) {
+        fb_rig_t r;
+        arm_local(&r);
+        for (unsigned n = 0; n < 12; ++n) {
+            if (n)
+                for (unsigned i = 1; i < 4; ++i)
+                    r.f.count[i] += sign * r.c.cfg.encoder_sign[i];
+            send(&r, sign * .005);
+            step(&r);
+            assert(r.c.state == FB_RUN && r.writes == 4);
+        }
+        double before = fabs(r.requested[0]);
+        double bias = sign * r.c.integral[0];
+        assert(bias > 0 && before <= r.c.cfg.serial_start_duty);
+        for (unsigned i = 1; i < 4; ++i) {
+            assert(before > fabs(r.requested[i]));
+            assert(sign * r.c.integral[i] < 0);
+        }
+        r.f.count[0] += sign * r.c.cfg.encoder_sign[0];
+        send(&r, sign * .005);
+        step(&r);
+        assert(fabs(r.requested[0]) < before && sign * r.c.integral[0] < bias);
+
+        /* One late edge postpones just that wheel's reverse. */
+        bool reversed = false, waited = false;
+        for (unsigned n = 0; n < 18; ++n) {
+            if (n == 4)
+                r.f.count[0] += sign * r.c.cfg.encoder_sign[0];
+            send(&r, -sign * .005);
+            step(&r);
+            assert(r.c.state == FB_RUN && r.writes == 4);
+            if (r.c.reversing_us[0]) {
+                assert(!r.requested[0] && !r.c.integral[0]);
+                waited |= r.c.direction[1] == -sign;
+            }
+            if (r.c.direction[0] == -sign) {
+                assert(r.c.quiet_us[0] >= 50000 && !r.c.integral[0]);
+                assert(sign * r.c.cfg.motor_sign[0] * r.requested[0] < 0);
+                reversed = true;
+                break;
+            }
+        }
+        assert(waited && reversed);
+        send(&r, -sign * .005);
+        step(&r);
+        assert(sign * r.c.integral[0] < 0);
+        r.m.revoke = true;
+        step(&r);
+        assert(r.c.state == FB_STOP && !r.writes && r.c.disabled);
+        wait_steps(&r, 12);
+        assert(r.c.state == FB_IDLE && !r.c.arm_epoch);
+        r.m.enable = make(&r, r.c.idle_token, 0);
+        r.m.has_enable = true;
+        step(&r);
+        assert(r.c.state == FB_ARMED && !r.writes);
+        send(&r, sign * .005);
+        step(&r);
+        assert(r.c.state == FB_RUN && r.writes == 4);
+        for (unsigned i = 0; i < 4; ++i) {
+            assert(!r.c.integral[i]);
+            assert(sign * r.c.cfg.motor_sign[i] * r.requested[i] > 0);
+        }
+    }
+    puts("PASS independent crawl trim, edge response, reversal and re-arm");
+}
+
+/** \brief Reject invalid gain schedules even without the generator. */
+static void local_trim_limits(void) {
+    for (unsigned i = 0; i < 2; ++i) {
+        double maximum = i ? 2. : .1;
+        double values[] = {
+            0., maximum, -.001, nextafter(maximum, INFINITY), INFINITY, NAN};
+        for (unsigned n = 0; n < sizeof values / sizeof *values; ++n) {
+            fb_calibration_t g = s_board_profile;
+            if (i)
+                g.serial_trim_per_s = values[n];
+            else
+                g.serial_trim_duty = values[n];
+            fb_controller_t c;
+            fb_control_init_local(&c, &g, ++s_boot_id);
+            if (n < 2)
+                assert(c.state == FB_BOOT);
+            else
+                assert(c.state == FB_FAULT && c.reason == FB_BAD_CONFIG);
+        }
+    }
+    puts("PASS serial trim boundaries and non-finite rejection");
+}
+
 /** \brief Isolate the serial threshold with a one-step unity controller. */
 static void local_stall_boundary(void) {
     fb_calibration_t g = s_standard;
@@ -1324,6 +1438,9 @@ int main(void) {
     local_launch();
     local_breakaway();
     local_progress();
+    local_crawl();
+    local_trim();
+    local_trim_limits();
     local_stall_boundary();
     local_launch_limits();
     grant_time();

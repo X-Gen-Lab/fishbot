@@ -29,6 +29,8 @@ typedef struct {
         max_tau_s; /* optional drive response envelope */
     /* Local velocity feedforward, duty, duty per m/s and breakaway duty. */
     double serial_friction_duty, serial_speed_gain, serial_start_duty;
+    /* Local trim at full speed error, duty and duty/s. Zero disables each. */
+    double serial_trim_duty, serial_trim_per_s;
 } fb_calibration_t;
 
 typedef struct {

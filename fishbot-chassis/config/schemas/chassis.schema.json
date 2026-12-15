@@ -37,6 +37,8 @@
         "serial_friction_duty",
         "serial_speed_gain",
         "serial_start_duty",
+        "serial_trim_duty",
+        "serial_trim_per_s",
         "max_duty",
         "max_feedback_mps"
       ],
@@ -83,6 +85,16 @@
         },
         "serial_start_duty": {
           "$ref": "#/definitions/duty"
+        },
+        "serial_trim_duty": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.1
+        },
+        "serial_trim_per_s": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2
         },
         "max_duty": {
           "type": "number",

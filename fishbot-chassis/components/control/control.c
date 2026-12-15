@@ -45,7 +45,9 @@ static bool configured(const fb_calibration_t* g) {
           g->deadband < g->max_duty && g->serial_friction_duty >= 0 &&
           g->serial_friction_duty <= g->serial_start_duty &&
           g->serial_start_duty <= 1 && g->serial_speed_gain >= 0 &&
-          g->serial_speed_gain < 100 &&
+          g->serial_speed_gain < 100 && g->serial_trim_duty >= 0 &&
+          g->serial_trim_duty <= .1 && g->serial_trim_per_s >= 0 &&
+          g->serial_trim_per_s <= 2 &&
           ((g->min_gain_mps == 0 && g->min_tau_s == 0 && g->max_tau_s == 0) ||
            (g->min_gain_mps > 0 && isfinite(g->min_gain_mps) &&
             g->min_tau_s > 0 && g->min_tau_s <= g->max_tau_s &&
@@ -293,6 +295,31 @@ static double feedforward(const fb_controller_t* c, double target) {
            target * c->cfg.serial_speed_gain;
 }
 
+/** \brief Avoid the full launch ramp on a sustained crawl. Check the
+ *  unsmoothed ramp too, so a normal launch cannot start in crawl mode.
+ */
+static bool crawl(const fb_controller_t* c, unsigned i, double target) {
+    return c->local_control && c->cfg.serial_start_duty &&
+           (c->cfg.serial_trim_duty || c->cfg.serial_trim_per_s) &&
+           fabs(target) < .020 && fabs(c->planner.ramp[i]) < .020;
+}
+
+/** \brief Schedule per wheel in m/s. A full-scale error adds the configured
+ *  duty and duty/s. Bound quantization gain at creep and recovery time at
+ *  cruise. Above crawl, wait for actual net motion before increasing gains.
+ */
+static bool tracking(const fb_controller_t* c, unsigned i, double target,
+                     double* kp, double* ki) {
+    const fb_calibration_t* g = &c->cfg;
+    bool slow = crawl(c, i, target);
+    if (slow || (c->local_control && c->launch_counts[i] >= 3 &&
+                 c->direction[i] * target > 0 && c->target[i] * target > 0)) {
+        *kp += g->serial_trim_duty / fmax(.003, fabs(target));
+        *ki += g->serial_trim_per_s / fmax(.001, fmin(.060, fabs(target)));
+    }
+    return slow;
+}
+
 bool fb_control_retune(fb_controller_t* c, double kp, double ki) {
     if (c->state == FB_FAULT || !(kp > 0 && kp < 100 && ki >= 0 && ki < 1000))
         return false;
@@ -302,9 +329,11 @@ bool fb_control_retune(fb_controller_t* c, double kp, double ki) {
     for (int i = 0; i < 4; ++i) {
         if (c->state == FB_RUN && (c->cfg.channel_mask & (1u << i)) &&
             c->target[i] != 0 && !c->reversing_us[i]) {
+            double p = kp, rate = ki;
+            tracking(c, i, c->target[i], &p, &rate);
             next[i] = c->duty[i] * c->cfg.motor_sign[i] -
                       feedforward(c, c->target[i]) -
-                      kp * (c->target[i] - c->measured[i]);
+                      p * (c->target[i] - c->measured[i]);
             if (!(fabs(next[i]) <= c->cfg.max_duty))
                 return false;
         }
@@ -427,17 +456,37 @@ static bool compute(fb_controller_t* c, uint32_t dt, uint64_t now,
             continue;
         }
         c->reversing_us[i] = 0;
+        double kp = g->kp, ki = g->ki;
+        bool slow = tracking(c, i, target[i], &kp, &ki);
         double e = target[i] - c->measured[i];
-        double p = feedforward(c, target[i]) + g->kp * e;
-        double next = c->integral[i] + g->ki * e * (dt * 1e-6);
+        double p = feedforward(c, target[i]) + kp * e;
+        /* At creep integrate the distance owed by the preceding interval.
+         * Do not charge a new target for coasting before its first write. */
+        double error = e;
+        if (slow)
+            error = c->direction[i] == sign && c->target[i] * sign > 0
+                        ? c->target[i] - c->measured[i]
+                        : 0;
+        double next = c->integral[i] + ki * error * (dt * 1e-6);
         if (!isfinite(p + next)) {
             halt(c, FB_BAD_MATH, now, true);
             return false;
         }
-        double limit = g->max_duty;
-        if ((p + next > limit && e > 0) || (p + next < -limit && e < 0))
+        double limit =
+            slow ? fmin(g->max_duty, g->serial_start_duty) : g->max_duty;
+        if ((p + next > limit && error > 0) || (p + next < -limit && error < 0))
             next = c->integral[i];
         integral[i] = fmax(-limit, fmin(limit, next));
+        if (slow) {
+            /* Preserve a wheel's negative friction correction across edges.
+             * A wheel ahead of its target can coast, never reverse. */
+            double trim = fmin(limit, g->serial_friction_duty);
+            integral[i] = fmax(-trim, fmin(trim, next));
+            double mag = sign * (p + integral[i]);
+            duty[i] = g->motor_sign[i] * sign * fmax(0., fmin(limit, mag));
+            c->launch_us[i] = 200000;
+            continue;
+        }
         double request = fmax(-limit, fmin(limit, p + integral[i]));
         duty[i] = g->motor_sign[i] * launch(c, i, dt, sign, request);
         /* A speed overshoot can reduce torque to zero, never reverse the

@@ -103,6 +103,8 @@ static const fb_calibration_t s_board_profile = {{
     .serial_friction_duty = {u['serial_friction_duty']},
     .serial_speed_gain = {u['serial_speed_gain']},
     .serial_start_duty = {u['serial_start_duty']},
+    .serial_trim_duty = {u['serial_trim_duty']},
+    .serial_trim_per_s = {u['serial_trim_per_s']},
     .max_duty = {u['max_duty']}, .max_feedback_mps = {u['max_feedback_mps']},
     .channel_mask = 15, .commissioned = false
 }};

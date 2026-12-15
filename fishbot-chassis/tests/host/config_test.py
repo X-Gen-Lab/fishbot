@@ -36,7 +36,9 @@ assert (control["kp"], control["ki"], control["max_duty"]) == (.6, 1.5, 1.)
 assert control["max_feedback_mps"] == 1.5
 serial = ("serial_friction_duty", "serial_speed_gain", "serial_start_duty")
 assert tuple(control[k] for k in serial) == (.215, 1.1, .38)
-for k in serial:
+trim = {"serial_trim_duty": .1, "serial_trim_per_s": 2.}
+assert tuple(control[k] for k in trim) == (.022, .60)
+for k in (*serial, *trim):
     assert f".{k} = {control[k]}," in expected["profile.h"]
 board = source["board"]
 assert board["pwm_clock_hz"] == 500 * board["pwm_hz"] == 500000
@@ -61,16 +63,25 @@ def reject(doc):
     raise AssertionError(f"unexpected acceptance: {doc}")
 
 
-for k in serial:
+for k in (*serial, *trim):
     doc = deepcopy(source)
     del doc["chassis"]["control"][k]
     reject(doc)
-    upper = 100 if k == "serial_speed_gain" else math.nextafter(1., math.inf)
+    upper = (100 if k == "serial_speed_gain"
+             else math.nextafter(trim.get(k, 1.), math.inf))
     for v in (True, None, -.001, math.nan, math.inf, -math.inf, upper):
         doc["chassis"]["control"][k] = v
         reject(doc)
     doc["chassis"]["control"][k] = control[k] + .01
     assert render(doc)["profile.sha256"] != expected["profile.sha256"]
+
+for k, maximum in trim.items():
+    for value in (0., maximum):
+        doc = deepcopy(source)
+        doc["chassis"]["control"][k] = value
+        result = render(doc)
+        assert f".{k} = {value}," in result["profile.h"]
+        assert result["profile.sha256"] != expected["profile.sha256"]
 
 for duty, gain in ((0., 0.), (1., math.nextafter(100., 0.))):
     doc = deepcopy(source)
