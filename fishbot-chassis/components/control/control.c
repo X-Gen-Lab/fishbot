@@ -466,7 +466,7 @@ static double crawl_bias(const fb_controller_t* c, unsigned i, double target,
     double bias = fmin(1., delay * 10.) * c->cfg.serial_friction_duty;
     /* A rebound followed by a return to the same count is still a gap.
      * Bound time spent waiting for a negative bias to unwind. */
-    double ramp = fmin(1., fmax(0., fmin(delay, age - .12) / .065));
+    double ramp = fmin(1., fmax(0., fmin(delay, age - .13) / .08));
     return fmax(mag + bias, ramp * c->cfg.serial_start_duty);
 }
 
