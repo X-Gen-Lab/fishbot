@@ -47,7 +47,8 @@ static bool configured(const fb_calibration_t* g) {
           g->serial_start_duty <= 1 && g->serial_speed_gain >= 0 &&
           g->serial_speed_gain < 100 && g->serial_trim_duty >= 0 &&
           g->serial_trim_duty <= .1 && g->serial_trim_per_s >= 0 &&
-          g->serial_trim_per_s <= 2 &&
+          g->serial_trim_per_s <= 2 && g->serial_dither_duty >= 0 &&
+          g->serial_dither_duty <= .15 &&
           ((g->min_gain_mps == 0 && g->min_tau_s == 0 && g->max_tau_s == 0) ||
            (g->min_gain_mps > 0 && isfinite(g->min_gain_mps) &&
             g->min_tau_s > 0 && g->min_tau_s <= g->max_tau_s &&
@@ -422,6 +423,19 @@ static double launch(fb_controller_t* c, unsigned i, uint32_t dt, int sign,
     return sign * fmin(g->max_duty, ramp * g->serial_start_duty);
 }
 
+/** \brief Alternate short drive and relief intervals at crawl speed.
+ *  The pair is symmetric for a fixed request. Taper near zero and the
+ *  limit so a persistent lack of feedback still reaches continuous duty.
+ */
+static double crawl_output(const fb_controller_t* c, double speed, double mag,
+                           double limit) {
+    double center = fmax(0., fmin(limit, mag));
+    double blend = fmin(1., fmax(0., (.020 - speed) * 100.));
+    double offset =
+        fmin(c->cfg.serial_dither_duty * blend, fmin(center, limit - center));
+    return center + (c->cycle & 1u ? offset : -offset);
+}
+
 /** \brief           Stage PI state until every channel commits. */
 static bool compute(fb_controller_t* c, uint32_t dt, uint64_t now,
                     double target[4], double integral[4], double duty[4]) {
@@ -483,7 +497,8 @@ static bool compute(fb_controller_t* c, uint32_t dt, uint64_t now,
             double trim = fmin(limit, g->serial_friction_duty);
             integral[i] = fmax(-trim, fmin(trim, next));
             double mag = sign * (p + integral[i]);
-            duty[i] = g->motor_sign[i] * sign * fmax(0., fmin(limit, mag));
+            duty[i] = g->motor_sign[i] * sign *
+                      crawl_output(c, fabs(target[i]), mag, limit);
             c->launch_us[i] = 200000;
             continue;
         }

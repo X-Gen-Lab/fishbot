@@ -428,6 +428,32 @@ static void local_crawl(void) {
     puts("PASS local bidirectional 1 mm/s quantized feedback");
 }
 
+/** \brief Dither must not keep clearing the high-duty timer on a jam. */
+static void local_crawl_loss(void) {
+    for (int sign = -1; sign <= 1; sign += 2) {
+        fb_rig_t r;
+        arm_local(&r);
+        uint64_t high = 0;
+        for (unsigned n = 0; n < 360; ++n) {
+            send(&r, sign * .001);
+            step(&r);
+            if (r.c.state == FB_FAULT)
+                break;
+            assert(r.c.state == FB_RUN && r.writes == 4);
+            double mag = sign * r.c.cfg.motor_sign[0] * r.requested[0];
+            assert(mag >= 0 && mag <= r.c.cfg.serial_start_duty);
+            if ((unsigned)(mag * 500) <= 150)
+                high = 0;
+            else if (!high)
+                high = r.time;
+        }
+        assert(high && r.time - high == 3000000 + FB_PERIOD_US);
+        assert(r.c.reason == FB_STALLED && r.c.state == FB_FAULT);
+        assert(!r.writes && r.c.disabled && !r.c.arm_epoch);
+    }
+    puts("PASS local crawl sustained high output without feedback");
+}
+
 /** \brief Independent wheel correction, coast, reverse and re-arm. */
 static void local_trim(void) {
     for (int sign = -1; sign <= 1; sign += 2) {
@@ -498,13 +524,16 @@ static void local_trim(void) {
 
 /** \brief Reject invalid gain schedules even without the generator. */
 static void local_trim_limits(void) {
-    for (unsigned i = 0; i < 2; ++i) {
-        double maximum = i ? 2. : .1;
+    const double limits[] = {.1, 2., .15};
+    for (unsigned i = 0; i < sizeof limits / sizeof *limits; ++i) {
+        double maximum = limits[i];
         double values[] = {
             0., maximum, -.001, nextafter(maximum, INFINITY), INFINITY, NAN};
         for (unsigned n = 0; n < sizeof values / sizeof *values; ++n) {
             fb_calibration_t g = s_board_profile;
-            if (i)
+            if (i == 2)
+                g.serial_dither_duty = values[n];
+            else if (i == 1)
                 g.serial_trim_per_s = values[n];
             else
                 g.serial_trim_duty = values[n];
@@ -1439,6 +1468,7 @@ int main(void) {
     local_breakaway();
     local_progress();
     local_crawl();
+    local_crawl_loss();
     local_trim();
     local_trim_limits();
     local_stall_boundary();

@@ -39,6 +39,7 @@
         "serial_start_duty",
         "serial_trim_duty",
         "serial_trim_per_s",
+        "serial_dither_duty",
         "max_duty",
         "max_feedback_mps"
       ],
@@ -95,6 +96,11 @@
           "type": "number",
           "minimum": 0,
           "maximum": 2
+        },
+        "serial_dither_duty": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.15
         },
         "max_duty": {
           "type": "number",

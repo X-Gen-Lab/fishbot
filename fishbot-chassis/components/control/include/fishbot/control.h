@@ -31,6 +31,8 @@ typedef struct {
     double serial_friction_duty, serial_speed_gain, serial_start_duty;
     /* Local trim at full speed error, duty and duty/s. Zero disables each. */
     double serial_trim_duty, serial_trim_per_s;
+    /* Symmetric crawl dither amplitude in duty units. Zero disables it. */
+    double serial_dither_duty;
 } fb_calibration_t;
 
 typedef struct {
