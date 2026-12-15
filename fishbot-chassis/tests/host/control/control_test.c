@@ -481,6 +481,14 @@ static void local_crawl_backlash(void) {
         step(&r);
         assert(!r.c.crawl_gap_us[0] && !r.c.crawl_back[0]);
         assert(fabs(r.requested[0]) < r.c.cfg.serial_start_duty);
+        for (unsigned n = 0; n < 3; ++n) {
+            int edge = n % 2 ? 1 : -1;
+            r.f.count[0] += edge * sign * r.c.cfg.encoder_sign[0];
+            send(&r, sign * .001);
+            step(&r);
+            assert(r.c.crawl_gap_us[0] == (24 + n) * FB_PERIOD_US);
+            assert(!r.c.crawl_prior_us[0]);
+        }
     }
     puts("PASS crawl net progress across backlash and counter wrap");
 }

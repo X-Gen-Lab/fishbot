@@ -151,6 +151,27 @@ static unsigned channel(unsigned mask) {
     return 0;
 }
 
+/** \brief Track directional progress between accepted encoder samples.
+ *  If a single new count bounces back, restore the preceding wait once.
+ *  Keep this history separate from the confirmed high-duty fault timer.
+ */
+static void crawl_edge(fb_controller_t* c, unsigned i, int64_t forward,
+                       uint32_t dt) {
+    int64_t back = (int64_t)c->crawl_back[i] - forward;
+    uint32_t elapsed = c->crawl_gap_us[i] + dt;
+    if (back < 0) {
+        c->crawl_prior_us[i] = back == -1 ? elapsed : 0;
+        elapsed = 0;
+    } else if (back > 0) {
+        elapsed += c->crawl_prior_us[i];
+        c->crawl_prior_us[i] = 0;
+    }
+    c->crawl_gap_us[i] = elapsed > 500000 ? 500000 : elapsed;
+    c->crawl_back[i] = back <= 0           ? 0
+                       : back > UINT32_MAX ? UINT32_MAX
+                                           : (uint32_t)back;
+}
+
 /** \brief           Unwrap modulo counters before converting to SI units. */
 static bool observe(fb_controller_t* c, const fb_feedback_t* s, uint32_t dt) {
     int32_t delta[4];
@@ -188,14 +209,7 @@ static bool observe(fb_controller_t* c, const fb_feedback_t* s, uint32_t dt) {
     if (c->local_control && c->state == FB_RUN) {
         for (unsigned i = 0; i < 4; ++i) {
             int64_t forward = (int64_t)c->direction[i] * delta[i];
-            int64_t back = (int64_t)c->crawl_back[i] - forward;
-            if (back < 0)
-                c->crawl_gap_us[i] = 0;
-            else if (c->crawl_gap_us[i] < 500000)
-                c->crawl_gap_us[i] += dt;
-            c->crawl_back[i] = back <= 0           ? 0
-                               : back > UINT32_MAX ? UINT32_MAX
-                                                   : (uint32_t)back;
+            crawl_edge(c, i, forward, dt);
             if (c->launch_counts[i] >= 3)
                 continue;
             int64_t n = c->launch_counts[i] + forward;
@@ -453,7 +467,7 @@ static double crawl_bias(const fb_controller_t* c, unsigned i, double target,
     double bias = fmin(1., delay * 10.) * c->cfg.serial_friction_duty;
     /* A rebound followed by a return to the same count is still a gap.
      * Bound time spent waiting for a negative bias to unwind. */
-    double ramp = fmin(1., fmax(0., fmin(delay, age - .13) / .075));
+    double ramp = fmin(1., fmax(0., fmin(delay, age - .12) / .065));
     return fmax(mag + bias, ramp * c->cfg.serial_start_duty);
 }
 
@@ -496,6 +510,7 @@ static bool compute(fb_controller_t* c, uint32_t dt, uint64_t now,
             c->launch_us[i] = 0;
             c->launch_counts[i] = 0;
             c->crawl_gap_us[i] = 0;
+            c->crawl_prior_us[i] = 0;
             c->crawl_back[i] = 0;
         }
         if (!(g->channel_mask & (1u << i)) || !sign) {
@@ -546,6 +561,7 @@ static bool compute(fb_controller_t* c, uint32_t dt, uint64_t now,
             continue;
         }
         c->crawl_gap_us[i] = 0;
+        c->crawl_prior_us[i] = 0;
         c->crawl_back[i] = 0;
         double request = fmax(-limit, fmin(limit, p + integral[i]));
         duty[i] = g->motor_sign[i] * launch(c, i, dt, sign, request);
@@ -736,6 +752,7 @@ measured:
 void fb_control_off(fb_controller_t* c, const fb_actuator_t* a) {
     memset(c->launch_us, 0, sizeof c->launch_us);
     memset(c->crawl_gap_us, 0, sizeof c->crawl_gap_us);
+    memset(c->crawl_prior_us, 0, sizeof c->crawl_prior_us);
     memset(c->crawl_back, 0, sizeof c->crawl_back);
     memset(c->launch_counts, 0, sizeof c->launch_counts);
     memset(c->integral, 0, sizeof c->integral);
