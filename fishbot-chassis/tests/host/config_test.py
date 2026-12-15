@@ -38,7 +38,7 @@ serial = ("serial_friction_duty", "serial_speed_gain", "serial_start_duty")
 assert tuple(control[k] for k in serial) == (.215, 1.1, .38)
 trim = {"serial_trim_duty": .1, "serial_trim_per_s": 2.,
         "serial_dither_duty": .15}
-assert tuple(control[k] for k in trim) == (.022, .60, .08)
+assert tuple(control[k] for k in trim) == (.022, .90, .08)
 for k in (*serial, *trim):
     assert f".{k} = {control[k]}," in expected["profile.h"]
 board = source["board"]

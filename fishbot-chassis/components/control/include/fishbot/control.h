@@ -77,7 +77,8 @@ typedef struct {
     int direction[4];
     uint32_t quiet_us[4], reversing_us[4];
     uint32_t launch_us[4];
-    uint32_t crawl_gap_us[4]; /* consecutive unchanged crawl samples, us */
+    uint32_t crawl_gap_us[4]; /* since a new net count in demand direction */
+    uint32_t crawl_back[4];   /* counts below last high-water mark */
     int32_t launch_counts[4]; /* signed net progress, saturates at 3 edges */
     unsigned failed_wheel, write_mask;
     double measured[4], integral[4], duty[4];

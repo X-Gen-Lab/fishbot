@@ -187,10 +187,18 @@ static bool observe(fb_controller_t* c, const fb_feedback_t* s, uint32_t dt) {
         return false;
     if (c->local_control && c->state == FB_RUN) {
         for (unsigned i = 0; i < 4; ++i) {
+            int64_t forward = (int64_t)c->direction[i] * delta[i];
+            int64_t back = (int64_t)c->crawl_back[i] - forward;
+            if (back < 0)
+                c->crawl_gap_us[i] = 0;
+            else if (c->crawl_gap_us[i] < 500000)
+                c->crawl_gap_us[i] += dt;
+            c->crawl_back[i] = back <= 0           ? 0
+                               : back > UINT32_MAX ? UINT32_MAX
+                                                   : (uint32_t)back;
             if (c->launch_counts[i] >= 3)
                 continue;
-            int64_t n =
-                c->launch_counts[i] + (int64_t)c->direction[i] * delta[i];
+            int64_t n = c->launch_counts[i] + forward;
             c->launch_counts[i] = n >= 3          ? 3
                                   : n < INT32_MIN ? INT32_MIN
                                                   : (int32_t)n;
@@ -316,7 +324,7 @@ static bool tracking(const fb_controller_t* c, unsigned i, double target,
     if (slow || (c->local_control && c->launch_counts[i] >= 3 &&
                  c->direction[i] * target > 0 && c->target[i] * target > 0)) {
         *kp += g->serial_trim_duty / fmax(.003, fabs(target));
-        *ki += g->serial_trim_per_s / fmax(.001, fmin(.060, fabs(target)));
+        *ki += g->serial_trim_per_s / fmax(.003, fmin(.060, fabs(target)));
     }
     return slow;
 }
@@ -434,22 +442,19 @@ static double launch(fb_controller_t* c, unsigned i, uint32_t dt, int sign,
  *  This term never changes the integral. The stall timer still observes
  *  the final confirmed output, including compensation and dither.
  */
-static double crawl_bias(fb_controller_t* c, unsigned i, double target,
-                         uint32_t dt) {
-    if (c->target[i] * target <= 0 || c->measured[i] ||
-        c->direction[i] * target <= 0) {
-        c->crawl_gap_us[i] = 0;
-        return 0;
-    }
-    if (c->crawl_gap_us[i] < 500000)
-        c->crawl_gap_us[i] += dt;
+static double crawl_bias(const fb_controller_t* c, unsigned i, double target,
+                         double mag) {
     double age = c->crawl_gap_us[i] * 1e-6;
     double speed = fabs(target);
     double step = c->cfg.g.meters_per_count[i];
     if (age <= .04 || age * speed <= step)
-        return 0;
+        return mag;
     double delay = age - fmax(.04, step / speed);
-    return fmin(1., delay * 10.) * c->cfg.serial_friction_duty;
+    double bias = fmin(1., delay * 10.) * c->cfg.serial_friction_duty;
+    /* A rebound followed by a return to the same count is still a gap.
+     * Bound time spent waiting for a negative bias to unwind. */
+    double ramp = fmin(1., fmax(0., fmin(delay, age - .13) / .075));
+    return fmax(mag + bias, ramp * c->cfg.serial_start_duty);
 }
 
 /** \brief Alternate short drive and relief intervals at crawl speed.
@@ -491,6 +496,7 @@ static bool compute(fb_controller_t* c, uint32_t dt, uint64_t now,
             c->launch_us[i] = 0;
             c->launch_counts[i] = 0;
             c->crawl_gap_us[i] = 0;
+            c->crawl_back[i] = 0;
         }
         if (!(g->channel_mask & (1u << i)) || !sign) {
             c->reversing_us[i] = 0;
@@ -533,14 +539,14 @@ static bool compute(fb_controller_t* c, uint32_t dt, uint64_t now,
              * A wheel ahead of its target can coast, never reverse. */
             double trim = fmin(limit, g->serial_friction_duty);
             integral[i] = fmax(-trim, fmin(trim, next));
-            double mag =
-                sign * (p + integral[i]) + crawl_bias(c, i, target[i], dt);
+            double mag = crawl_bias(c, i, target[i], sign * (p + integral[i]));
             duty[i] = g->motor_sign[i] * sign *
                       crawl_output(c, fabs(target[i]), mag, limit);
             c->launch_us[i] = 200000;
             continue;
         }
         c->crawl_gap_us[i] = 0;
+        c->crawl_back[i] = 0;
         double request = fmax(-limit, fmin(limit, p + integral[i]));
         duty[i] = g->motor_sign[i] * launch(c, i, dt, sign, request);
         /* A speed overshoot can reduce torque to zero, never reverse the
@@ -730,6 +736,7 @@ measured:
 void fb_control_off(fb_controller_t* c, const fb_actuator_t* a) {
     memset(c->launch_us, 0, sizeof c->launch_us);
     memset(c->crawl_gap_us, 0, sizeof c->crawl_gap_us);
+    memset(c->crawl_back, 0, sizeof c->crawl_back);
     memset(c->launch_counts, 0, sizeof c->launch_counts);
     memset(c->integral, 0, sizeof c->integral);
     memset(c->duty, 0, sizeof c->duty);

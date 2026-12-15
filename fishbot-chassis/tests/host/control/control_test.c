@@ -454,6 +454,37 @@ static void local_crawl_loss(void) {
     puts("PASS local crawl sustained high output without feedback");
 }
 
+/** \brief A returning edge is not net motion. Only the lagging wheel
+ *  receives a sustained correction and a new high clears it immediately.
+ */
+static void local_crawl_backlash(void) {
+    for (int sign = -1; sign <= 1; sign += 2) {
+        fb_rig_t r;
+        arm_local(&r);
+        for (unsigned n = 0; n <= 22; ++n) {
+            if (n > 0)
+                r.f.count[0] +=
+                    (n % 2 ? -sign : sign) * r.c.cfg.encoder_sign[0];
+            if (n && n % 8 == 0)
+                for (unsigned i = 1; i < 4; ++i)
+                    r.f.count[i] += sign * r.c.cfg.encoder_sign[i];
+            send(&r, sign * .001);
+            step(&r);
+            assert(r.c.state == FB_RUN && r.writes == 4);
+            assert(r.c.crawl_gap_us[0] == n * FB_PERIOD_US);
+            assert(r.c.crawl_back[0] == n % 2);
+        }
+        assert(fabs(r.requested[0]) == r.c.cfg.serial_start_duty);
+        assert(r.c.crawl_gap_us[1] == 6 * FB_PERIOD_US);
+        r.f.count[0] += sign * r.c.cfg.encoder_sign[0];
+        send(&r, sign * .001);
+        step(&r);
+        assert(!r.c.crawl_gap_us[0] && !r.c.crawl_back[0]);
+        assert(fabs(r.requested[0]) < r.c.cfg.serial_start_duty);
+    }
+    puts("PASS crawl net progress across backlash and counter wrap");
+}
+
 /** \brief Independent wheel correction, coast, reverse and re-arm. */
 static void local_trim(void) {
     for (int sign = -1; sign <= 1; sign += 2) {
@@ -1554,6 +1585,7 @@ int main(void) {
     local_progress();
     local_crawl();
     local_crawl_loss();
+    local_crawl_backlash();
     local_trim();
     local_trim_limits();
     local_crawl_retune();

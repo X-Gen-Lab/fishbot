@@ -16,7 +16,7 @@
     "serial_speed_gain": 1.1,
     "serial_start_duty": 0.38,
     "serial_trim_duty": 0.022,
-    "serial_trim_per_s": 0.60,
+    "serial_trim_per_s": 0.90,
     "serial_dither_duty": 0.08,
     "max_duty": 1.0,
     "max_feedback_mps": 1.5
