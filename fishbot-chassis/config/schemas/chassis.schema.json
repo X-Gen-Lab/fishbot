@@ -73,7 +73,7 @@
         "max_duty": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "maximum": 0.15
+          "maximum": 1.0
         },
         "max_feedback_mps": {
           "$ref": "#/definitions/speed"

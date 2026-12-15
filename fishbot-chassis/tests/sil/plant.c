@@ -74,7 +74,7 @@ void fb_plant_init(fb_plant_t* p, bool mecanum, uint32_t seed) {
         .encoder_sign = {1, -1, 1, -1},
         .kp = .6,
         .ki = 1.5,
-        .max_duty = .15,
+        .max_duty = FB_BASELINE_DUTY,
         .max_feedback_mps = 1.5,
     };
 #else

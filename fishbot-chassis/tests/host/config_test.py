@@ -32,10 +32,21 @@ arm = (cal["track_m"] + cal["wheelbase_m"]) / 2
 assert control["yaw_radps"] == math.floor(.311 / arm * 1e6) / 1e6
 assert control["accel_mps2"] == control["decel_mps2"] == 2.5
 assert control["jerk_mps3"] == 170
-assert (control["kp"], control["ki"], control["max_duty"]) == (.6, 1.5, .15)
+assert (control["kp"], control["ki"], control["max_duty"]) == (.6, 1.5, 1.)
 assert control["max_feedback_mps"] == 1.5
 board = source["board"]
 assert board["pwm_clock_hz"] == 500 * board["pwm_hz"] == 500000
+
+# The previous cap remains selectable. Raising it grants no permission.
+for limit in (.15, .151, math.nextafter(1., 0.), 1.):
+    doc = deepcopy(source)
+    doc["chassis"]["control"]["max_duty"] = limit
+    result = render(doc)
+    assert f".max_duty = {limit}," in result["profile.h"]
+    assert ".commissioned = false" in result["profile.h"]
+    assert result["mapping_profile.h"] == expected["mapping_profile.h"]
+    if limit < 1:
+        assert result["profile.sha256"] != expected["profile.sha256"]
 
 
 def reject(doc):
@@ -52,7 +63,9 @@ for field, value in [
     ("chassis.chassis", "differential"), ("chassis.chassis", "mecanum_o"),
     ("chassis.period_us", 10001), ("chassis.commissioned", True),
     ("chassis.control.max_duty", 1.01), ("chassis.control.ki", False),
-    ("chassis.control.max_duty", .151),
+    ("chassis.control.max_duty", math.nextafter(1., math.inf)),
+    ("chassis.control.max_duty", 0), ("chassis.control.max_duty", -.01),
+    ("chassis.control.max_duty", True),
     ("chassis.control.kp", 0), ("chassis.control.jerk_mps3", .1),
     ("chassis.control.max_feedback_mps", .12),
     ("chassis.control.linear_mps", .312), ("chassis.control.wheel_mps", .312),

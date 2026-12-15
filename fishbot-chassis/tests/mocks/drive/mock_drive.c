@@ -188,14 +188,22 @@ static void signed_pwm(void) {
         assert(fb_drive_write(NULL, i, nextafter(1., 0.)) &&
                fb_mock.ticks[i] == 499);
         assert(fb_drive_write(NULL, i, 1) && fb_mock.ticks[i] == 500);
+        assert(fb_drive_faults().applied_ticks[i] == 500);
         int64_t before = fb_mock.now;
         assert(fb_drive_off(NULL) && fb_mock.now == before);
+        assert(!fb_mock.enabled_outputs && !fb_drive_faults().applied_ticks[i]);
     }
     assert(fb_drive_write(NULL, 1, .4));
     assert(!fb_drive_write(NULL, 1, -.2) && !fb_mock.enabled_outputs);
     int64_t before_close = fb_mock.now;
     assert(fb_drive_close() && fb_mock.now - before_close == 4000);
-    const double bad[] = {NAN, INFINITY, -INFINITY, 1.001, -1.001};
+    const double bad[] = {NAN,
+                          INFINITY,
+                          -INFINITY,
+                          1.001,
+                          -1.001,
+                          nextafter(1., INFINITY),
+                          nextafter(-1., -INFINITY)};
     for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
         assert(fb_drive_open() && !fb_drive_write(NULL, 0, bad[i]));
         assert(fb_drive_close());
@@ -206,19 +214,24 @@ static void signed_pwm(void) {
     assert(fb_drive_close());
 }
 
-static void shutdown_failure(void) {
+static void shutdown_failure_at(int ticks) {
     for (unsigned i = 0; i < 8; ++i) {
         inject(0, 0);
         assert(fb_drive_open());
+        int request = i % 2 ? -ticks : ticks;
         for (unsigned j = 0; j < 4; ++j)
-            assert(fb_drive_write(NULL, j, i % 2 ? -.5 : .5));
+            assert(fb_drive_write(NULL, j, request / 500.));
         uint32_t before = fb_drive_faults().off_failures;
         inject(i + 1, 0);
         assert(!fb_drive_off(NULL));
         assert(fb_mock.force_calls == 8 && fb_mock.low_mask == 255);
         assert(fb_mock.enabled_outputs == (1u << i));
-        assert(fb_drive_faults().applied_ticks[i / 2] != 0);
+        for (unsigned j = 0; j < 4; ++j)
+            assert(fb_drive_faults().applied_ticks[j] ==
+                   (j == i / 2 ? request : 0));
         assert(fb_drive_off(NULL) && !fb_mock.enabled_outputs);
+        for (unsigned j = 0; j < 4; ++j)
+            assert(!fb_drive_faults().applied_ticks[j]);
         assert(fb_drive_faults().off_failures == before + 1);
         assert(fb_drive_faults().off_failed_mask & (1u << (i / 2)));
         assert(!fb_drive_write(NULL, 0, .1));
@@ -274,7 +287,8 @@ int main(void) {
     assert(fb_board_open());
     lifecycle();
     signed_pwm();
-    shutdown_failure();
+    shutdown_failure_at(250);
+    shutdown_failure_at(500);
     partial_write();
     assert(fb_board_close() && !fb_mock.owned);
     puts("PASS T04 and INV-06/08: PCNT, signed PWM, rollback and retry");

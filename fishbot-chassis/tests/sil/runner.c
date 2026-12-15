@@ -11,6 +11,7 @@
 #include "plant.h"
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 
 /** \brief           Measure host work separately from virtual release times. */
@@ -21,7 +22,7 @@ static uint64_t timestamp(void) {
 }
 
 /** \brief           Run one isolated deterministic trajectory from stdin. */
-int main(void) {
+int main(int argc, char** argv) {
     unsigned seed, x, count, jitter, latency;
     if (scanf("%u %u %u %u %u", &seed, &x, &count, &jitter, &latency) != 5 ||
         count > 100000 || jitter > 5000 || latency > 50)
@@ -30,6 +31,15 @@ int main(void) {
     fb_plant_init(&p, x != 0, seed);
     p.jitter_us = jitter;
     fb_controller_t* c = &p.control;
+    if (argc != 1) {
+        /* Compare the same X geometry and command with the former ceiling. */
+        if (argc != 2 || strcmp(argv[1], "--limit-15") ||
+            c->cfg.max_duty <= .15)
+            return 1;
+        fb_calibration_t limited = c->cfg;
+        limited.max_duty = .15;
+        fb_control_init(c, &limited, 1);
+    }
     fb_request_t queue[51] = {0};
     unsigned session = 1;
     puts("us,state,reason,disabled,mask,faults,fused,imu,sonar,"

@@ -65,7 +65,7 @@ def schedule(cfg, case):
         yield f"{vx} {vy} {wz} {EVENTS.index(active)}"
 
 
-def verify_schedule(case, rows, check):
+def verify_schedule(case, rows, check, duty_limit):
     """Observe actual port inputs and MCU acceptance, independent of event IDs."""
     delay = case.get("latency_ticks", 0)
     event = case.get("event")
@@ -91,7 +91,7 @@ def verify_schedule(case, rows, check):
             check(r["mask"] == 15 and not r["disabled"] and r["arm_epoch"] > 0,
                   f"partial RUN transaction {n}")
             check(r["commit_us"] == 4 * r["cost"], f"lost output duration {n}")
-            check(all(abs(r[f"d{i}"]) <= .15 and r[f"d{i}"] == r[f"u{i}"]
+            check(all(abs(r[f"d{i}"]) <= duty_limit and r[f"d{i}"] == r[f"u{i}"]
                       for i in range(4)), f"unconfirmed duty {n}")
         if r["state"] in {1, 4, 5}:
             check(not r["arm_epoch"], f"retained grant {n}")
@@ -145,14 +145,14 @@ def verify_schedule(case, rows, check):
         check(all(r["timing_faults"] >= 1 for r in rows[AT:]), "lost timing fault")
 
 
-def evaluate(name, case, rows, resolution):
+def evaluate(name, case, rows, resolution, duty_limit):
     def check(ok, message):
         require(ok, f"{name}: {message}")
 
     def state(row):
         return int(row["state"])
 
-    verify_schedule(case, rows, check)
+    verify_schedule(case, rows, check, duty_limit)
     check(all(state(r) in (1, 2) and r["disabled"] for r in rows[:14]),
           "unsafe boot or handshake")
     check(all(a["clock_us"] <= b["us"] <= b["clock_us"] for a, b in zip(rows, rows[1:])),
@@ -197,8 +197,6 @@ def evaluate(name, case, rows, resolution):
             check(all(r["t0"] == r["u0"] == 0 for r in rows[AT+60:]), "stop incomplete")
         if name == "reverse":
             check(rows[-1]["vx"] < -.08, "no reversal")
-        if name == "saturation":
-            check(any(abs(r["d0"]) >= .14999 for r in rows), "saturation not exercised")
         if name == "turn":
             check(rows[-1]["yaw"] > 1.5 and
                   max(math.hypot(r["x"], r["y"]) for r in rows) < .015,
@@ -246,6 +244,21 @@ def evaluate(name, case, rows, resolution):
                     rows[n-1][k] != r[k] for k in ("state", "reason", "disabled", "imu"))]
     result = dict(wheel_mae_mps=statistics.mean(errors), peak_position_error_m=estimate,
                   peak_yaw_error_rad=yaw, timeline=timeline)
+    if name == "saturation":
+        peaks = [max(abs(r[f"d{i}"]) for r in rows[AT:AT+100]) for i in range(4)]
+        final = [statistics.mean(r[f"w{i}"] for r in rows[-100:]) for i in range(4)]
+        if duty_limit == .15:
+            check(all(d == .15 for d in peaks), "saturation not exercised")
+        else:
+            check(all(d > .15 for d in peaks), "still capped at 15% under load")
+            check(all(r[f"t{i}"] == .311 for r in rows[-100:] for i in range(4)),
+                  "wheel speed target changed")
+            check(all(abs(v - .311) <= .1 * .311 for v in final),
+                  "wheel speed did not recover after unloading")
+        result.update(
+            duty_limit=duty_limit, peak_loaded_duty=peaks,
+            unload_peak_mps=[max(r[f"w{i}"] for r in rows[AT+100:]) for i in range(4)],
+            final_s_mean_mps=final)
     if name == "straight":
         averages = [statistics.mean(r["body_vx"] for r in rows[i-9:i+1])
                     for i in range(9, len(rows))]
@@ -279,7 +292,7 @@ def check_x_limits(runner, seed):
         run = subprocess.run([runner], input=inputs, capture_output=True, check=True)
         rows = read_trace(run.stdout)
         require(len(rows) == cfg["steps"], "short X limits trace")
-        verify_schedule(case, rows, require)
+        verify_schedule(case, rows, require, 1.)
         peak = max(map(abs, goal))
         for tick, row in enumerate(rows[14:], 1):
             # 2.5 m/s² on a 10 ms grid, with two initial zero samples.
@@ -288,6 +301,30 @@ def check_x_limits(runner, seed):
                 abs(row[f"t{i}"] - ramp * v / peak) < 1e-10
                 for i, v in enumerate(goal)), f"X limits {command} at step {tick}")
     print("PASS X translation, yaw and mixed wheel limits with three-sample ramp")
+
+
+def check_limited(runner, out, cfg, resolution, current):
+    """Retain the 15% X regression with identical inputs and a fresh process."""
+    case = cfg["cases"]["saturation"]
+    inputs = (out / "saturation.in").read_bytes()
+    command = [runner, "--limit-15"]
+    run = subprocess.run(command, input=inputs, capture_output=True, check=True)
+    trace = run.stdout
+    (out / "saturation_15.csv").write_bytes(trace)
+    replay = subprocess.run(command, input=inputs, capture_output=True, check=True)
+    require(replay.stdout == trace, "non-deterministic limited saturation")
+    rows = read_trace(trace)
+    require(len(rows) == cfg["steps"], "short limited saturation")
+    result = evaluate("saturation", case, rows, resolution, .15)
+    result["sha256"] = hashlib.sha256(trace).hexdigest()
+    for other, limit in ((rows, 1.), (current, .15)):
+        try:
+            evaluate("saturation", case, other, resolution, limit)
+        except ValueError:
+            continue
+        raise ValueError("interchanged 15% and 100% traces accepted")
+    print("PASS X 15% saturation replay and cross-limit rejection")
+    return result
 
 
 def main(runner, out, baseline=False):
@@ -300,6 +337,7 @@ def main(runner, out, baseline=False):
     # The original suite mixes skid steering and X rollers. Exercise every
     # original command and disturbance on the new product's X geometry too.
     resolution = .0103133 if baseline else .0076159
+    duty_limit = .15 if baseline else 1.
     if not baseline:
         check_x_limits(runner, cfg["seed"])
         for case in cfg["cases"].values():
@@ -324,16 +362,20 @@ def main(runner, out, baseline=False):
         replay = subprocess.run([runner], input=inputs, capture_output=True, check=True)
         require(replay.stdout == run.stdout, "non-deterministic replay: " + name)
         traces[name] = rows
-        results[name] = evaluate(name, case, rows, resolution)
+        results[name] = evaluate(name, case, rows, resolution, duty_limit)
         results[name]["sha256"] = hashlib.sha256(run.stdout).hexdigest()
         print("PASS SIL", name, results[name]["timeline"])
     elapsed = time.monotonic() - start
+    extra = {}
+    if not baseline:
+        extra["saturation_15"] = check_limited(
+            runner, out, cfg, resolution, traces["saturation"])
     rejected = 0
     for name, case in cfg["cases"].items():
         for other, trace in traces.items():
             if name != other:
                 try:
-                    evaluate(name, case, trace, resolution)
+                    evaluate(name, case, trace, resolution, duty_limit)
                 except ValueError:
                     rejected += 1
                 else:
@@ -354,7 +396,7 @@ def main(runner, out, baseline=False):
         rows = traces[name].copy()
         rows[n] = dict(rows[n], **{key: forged})
         try:
-            evaluate(name, cfg["cases"][name], rows, resolution)
+            evaluate(name, cfg["cases"][name], rows, resolution, duty_limit)
         except ValueError:
             continue
         raise ValueError(f"{name}: accepted forged {key} at {n}")
@@ -368,7 +410,8 @@ def main(runner, out, baseline=False):
     print("Host step + plant", timings)
     (out / "report.json").write_text(json.dumps(dict(
         host=timings, results=results, rejected_mismatches=rejected,
-        rejected_mutations=len(mutations), repeats=2), indent=2, allow_nan=False) + "\n")
+        rejected_mutations=len(mutations), repeats=2, **extra),
+        indent=2, allow_nan=False) + "\n")
 
 
 if __name__ == "__main__":

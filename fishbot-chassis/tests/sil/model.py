@@ -7,6 +7,9 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from configure import decode
 
+# The same plant must remain drivable with the frozen 15% controller.
+BASELINE_DUTY = .15
+
 
 def render(data, max_duty):
     fields = {"sonar_offset_m", "gyro_bias_radps", "tau_s", "gain_mps", "deadband"}
@@ -17,7 +20,8 @@ def render(data, max_duty):
     if not all(type(v) in (float, int) and math.isfinite(v) for v in values):
         raise ValueError("Expected finite model values")
     if not (all(1e-8 <= t < 1 for t in tau) and .001 <= data["gain_mps"] <= 20
-            and 0 <= data["deadband"] < max_duty <= 1
+            and 0 <= data["deadband"] < BASELINE_DUTY
+            and data["deadband"] < max_duty <= 1
             and abs(data["gyro_bias_radps"]) <= 1 and 0 <= data["sonar_offset_m"] <= 1):
         raise ValueError("Inconsistent plant parameters")
     return f"""#ifndef FISHBOT_MODEL_H
@@ -29,6 +33,7 @@ def render(data, max_duty):
 #define FB_MODEL_BIAS ({data['gyro_bias_radps']})
 #define FB_MODEL_GAIN ({data['gain_mps']})
 #define FB_MODEL_DEADBAND ({data['deadband']})
+#define FB_BASELINE_DUTY ({BASELINE_DUTY})
 static const double s_model_tau[4] = {{{', '.join(map(str, tau))}}};
 #endif
 """
@@ -36,7 +41,8 @@ static const double s_model_tau[4] = {{{', '.join(map(str, tau))}}};
 
 def check_invalid(data, max_duty):
     cases = [
-        ("deadband", max_duty), ("deadband", .2), ("deadband", -1),
+        ("deadband", max_duty), ("deadband", BASELINE_DUTY),
+        ("deadband", .2), ("deadband", -1),
         ("tau_s", [.1, .1, .1, 0]), ("tau_s", [.1] * 3),
         ("tau_s", [.1, .1, .1, -1]), ("tau_s", [.1, .1, .1, math.nan]),
         ("gain_mps", False), ("gain_mps", math.inf), ("gain_mps", 0),

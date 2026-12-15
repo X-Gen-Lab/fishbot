@@ -12,7 +12,7 @@
     "jerk_mps3": 170,
     "kp": 0.6,
     "ki": 1.5,
-    "max_duty": 0.15,
+    "max_duty": 1.0,
     "max_feedback_mps": 1.5
   }
 }

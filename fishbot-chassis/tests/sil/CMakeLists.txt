@@ -33,7 +33,7 @@ foreach(baseline IN ITEMS OFF ON)
     add_library(plant${suffix} STATIC plant.c)
     add_dependencies(plant${suffix} sil_model)
     if(baseline)
-        target_compile_definitions(plant${suffix} PRIVATE FB_SIL_BASELINE)
+        target_compile_definitions(plant${suffix} PUBLIC FB_SIL_BASELINE)
     endif()
     target_include_directories(
         plant${suffix}

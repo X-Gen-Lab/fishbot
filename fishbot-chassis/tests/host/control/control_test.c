@@ -19,6 +19,7 @@ typedef struct {
     fb_controller_t c;
     fb_mailbox_t m;
     fb_feedback_t f;
+    double requested[4];
     unsigned fail_at, writes, revoke_at, off_count;
     uint64_t time, cost, first_cost;
     bool refuse_off, first_off_fail, cancel_pending, cancel_on_off;
@@ -58,6 +59,7 @@ static bool revoked(void* v) {
 static bool write_wheel(void* v, unsigned i, double duty) {
     fb_rig_t* r = v;
     assert(i == r->writes && isfinite(duty) && fabs(duty) <= r->c.cfg.max_duty);
+    r->requested[i] = duty;
     r->time += !i && r->first_cost ? r->first_cost : r->cost;
     return ++r->writes != r->fail_at;
 }
@@ -97,16 +99,21 @@ static void wait_steps(fb_rig_t* r, int n) {
 }
 
 /** \brief           Establish a fresh counter baseline and quiet interval. */
-static void start(fb_rig_t* r, bool commissioned) {
+static void start_profile(fb_rig_t* r, const fb_calibration_t* g) {
     *r = (fb_rig_t){
         .m.session = 42,
         .f = {
             .valid = 15, .release = 1000000, .start = 1000100, .end = 1000200}};
-    fb_calibration_t g = s_standard;
-    g.commissioned = commissioned;
-    fb_control_init(&r->c, &g, commissioned ? ++s_boot_id : 0);
+    fb_control_init(&r->c, g, g->commissioned ? ++s_boot_id : 0);
     wait_steps(r, 12);
     assert(r->c.state == FB_IDLE && r->c.disabled);
+}
+
+/** \brief           Select the standard synthetic profile and permission. */
+static void start(fb_rig_t* r, bool commissioned) {
+    fb_calibration_t g = s_standard;
+    g.commissioned = commissioned;
+    start_profile(r, &g);
 }
 
 /** \brief           Build a request in the active session. */
@@ -121,12 +128,17 @@ static fb_request_t make(fb_rig_t* r, uint64_t key, double vx) {
 }
 
 /** \brief           Enable only after the zero-velocity handshake. */
-static void arm(fb_rig_t* r) {
-    start(r, true);
+static void arm_profile(fb_rig_t* r, const fb_calibration_t* g) {
+    start_profile(r, g);
     r->m.enable = make(r, r->c.idle_token, 0);
     r->m.has_enable = true;
     step(r);
     assert(r->c.state == FB_ARMED && !r->c.idle_token && r->c.arm_epoch);
+}
+
+/** \brief           Arm the standard synthetic profile. */
+static void arm(fb_rig_t* r) {
+    arm_profile(r, &s_standard);
 }
 
 /** \brief           Stage one velocity request in the current epoch. */
@@ -338,7 +350,7 @@ static void product_feedback(void) {
     const fb_geometry_t* g = &s_board_profile.g;
     assert(g->type == FB_MECANUM_X && g->track_m == .177 &&
            g->wheelbase_m == .216 && g->max_mps == .311);
-    assert(!s_board_profile.commissioned && s_board_profile.max_duty == .15);
+    assert(!s_board_profile.commissioned && s_board_profile.max_duty == 1.);
     for (unsigned i = 0; i < 4; ++i) {
         assert(g->meters_per_count[i] == .000076159);
         for (int sign = -1; sign <= 1; sign += 2) {
@@ -363,7 +375,62 @@ static void product_feedback(void) {
                    r.c.failed_wheel == i + 1 && r.c.disabled && !r.writes);
         }
     }
-    puts("PASS Observe profile and signed 196/197 count boundary");
+    fb_rig_t r;
+    start_profile(&r, &s_board_profile);
+    assert(!r.c.idle_token);
+    r.m.enable = make(&r, 1, 0);
+    r.m.has_enable = true;
+    step(&r);
+    assert(r.c.state == FB_IDLE && !r.c.arm_epoch && !r.writes);
+    r.m.drive = make(&r, 2, g->max_mps);
+    r.m.has_drive = true;
+    step(&r);
+    assert(r.c.state == FB_IDLE && r.c.disabled && !r.writes);
+    puts("PASS Observe profile, no grant and signed 196/197 count boundary");
+}
+
+/** \brief           Compare reduced and full limits in the synthetic rig. */
+static void duty_limits(void) {
+    fb_rig_t r;
+    fb_calibration_t g = s_standard;
+    g.max_duty = nextafter(1., 2.);
+    fb_control_init(&r.c, &g, ++s_boot_id);
+    assert(r.c.state == FB_FAULT && r.c.reason == FB_BAD_CONFIG);
+
+    /* Seed a nonzero integral, saturate twice, then leave saturation. */
+    g.kp = 2;
+    for (unsigned full = 0; full <= 1; ++full) {
+        const double limit = full ? 1. : .15;
+        g.max_duty = limit;
+        for (int sign = -1; sign <= 1; sign += 2) {
+            arm_profile(&r, &g);
+            for (unsigned j = 0; j < 4; ++j) {
+                bool saturated = j == 1 || j == 2;
+                send(&r, sign * (saturated ? .5 : .05));
+                step(&r);
+                assert(r.c.state == FB_RUN && r.writes == 4);
+                double bias = j == 3 ? .003 : .0015;
+                double magnitude = saturated ? limit : .1 + bias;
+                for (unsigned i = 0; i < 4; ++i) {
+                    double duty = g.motor_sign[i] * sign * magnitude;
+                    assert(fabs(r.c.integral[i] - sign * bias) < 1e-12);
+                    if (saturated)
+                        assert(r.requested[i] == duty);
+                    else
+                        assert(fabs(r.requested[i] - duty) < 1e-12);
+                    assert(r.c.duty[i] == r.requested[i]);
+                }
+            }
+            unsigned before = r.off_count;
+            r.revoke_at = 2;
+            send(&r, sign * .5);
+            step(&r);
+            assert(r.writes == 2 && r.c.write_mask == 3);
+            assert(r.c.state == FB_STOP && r.c.reason == FB_REVOKED);
+            assert(r.c.disabled && !r.c.arm_epoch && r.off_count == before + 1);
+        }
+    }
+    puts("PASS signed 15% and 100% limits, anti-windup, recovery and revoke");
 }
 
 /** \brief           Isolate quantization, anti-windup and commit rollback. */
@@ -893,6 +960,7 @@ int main(void) {
     replay_denied();
     timing_limits();
     product_feedback();
+    duty_limits();
     proposal();
     stall_budget();
     shutdown_history();

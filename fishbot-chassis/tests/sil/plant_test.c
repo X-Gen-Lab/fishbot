@@ -6,7 +6,52 @@
 #include <math.h>
 #include <stdio.h>
 
+/** \brief           Force both clipping signs in the synthetic plant only. */
+static void clipping(int sign) {
+#ifdef FB_SIL_BASELINE
+    const double limit = .15;
+#else
+    const double limit = 1.;
+#endif
+    fb_plant_t p;
+    fb_plant_init(&p, true, 7);
+    fb_controller_t* c = &p.control;
+    assert(c->cfg.max_duty == limit);
+    /* A locked virtual shaft and test gain make clipping deterministic. */
+    p.stalled = 15;
+    assert(fb_control_retune(c, 10., 1.5));
+    for (unsigned n = 0; n < 40; ++n) {
+        fb_mailbox_t m = {.session = 1};
+        fb_request_t r = {.session = 1,
+                          .seq = n + 1,
+                          .received = p.now,
+                          .deadline = p.now + 150000};
+        if (n == 12) {
+            r.token = c->idle_token;
+            m.enable = r;
+            m.has_enable = true;
+        } else if (n >= 14 && n % 4 == 2) {
+            r.token = c->arm_epoch;
+            r.velocity.x = sign * .18;
+            m.drive = r;
+            m.has_drive = true;
+        }
+        if (n == 39)
+            m.revoke = true;
+        fb_plant_step(&p, &m);
+        for (unsigned i = 0; i < 4; ++i) {
+            assert(fabs(c->duty[i]) <= limit && p.motor[i] == c->duty[i]);
+            if (n == 38)
+                assert(p.motor[i] == sign * p.motor_sign[i] * limit);
+            if (n == 39)
+                assert(p.motor[i] == 0 && c->disabled && !c->arm_epoch);
+        }
+    }
+}
+
 int main(void) {
+    clipping(1);
+    clipping(-1);
     fb_plant_t p, q;
     fb_plant_init(&p, false, 7);
     fb_plant_init(&q, false, 7);

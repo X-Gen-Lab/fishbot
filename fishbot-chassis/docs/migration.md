@@ -37,8 +37,9 @@
 上游[两次悬空正向试验](https://github.com/X-Gen-Lab/xplat-fishbot/blob/71c2148ec2cdcb059846a2f64bdff229a43ab7e3/docs/verification.md#L3-L14)
 用名义刻度换算满输出轮速，最慢轮向下取整得到 0.311 m/s。
 试验未覆盖反向、横移或地面负载。上游的手动 PID、前馈、可调占空比、
-500 ms 指令寿命和电源授权条件均未移植。本版保留 PI 0.6/1.5、
-占空比硬上限 0.15、命令寿命上限 250 ms 和 Observe 禁能策略。
+500 ms 指令寿命和电源授权条件均未移植。本版将 PI 占空比幅值上限从
+0.15 改为 1.0，保留增益 0.6/1.5、命令寿命上限 250 ms 和 Observe
+禁能策略。旧限幅另在相同 X 型几何下回归。
 
 本仓[历史配置 `d92be07`](https://github.com/X-Gen-Lab/fishbot/tree/d92be0750ae9d28c51961f04682418bf3c8be953/fishbot-chassis/config)
 只作主机回归对照，见[双档复验](control.md)。逐次写入复核撤销和寿命、

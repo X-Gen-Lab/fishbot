@@ -35,7 +35,8 @@ wheel = (vx - vy - kω, vx + vy + kω, vx + vy - kω, vx - vy + kω)
 撤销和故障立即丢弃历史并请求关断。
 
 [控制器](../components/control/control.c)保留 PI 增益 0.6 和 1.5，
-占空比幅值上限 0.15。用实际采样间隔积分，饱和时抑制继续推向饱和的积分。
+占空比幅值上限为 1.0（100%）。输出由目标、实测轮速和积分共同决定。
+用实际采样间隔积分，饱和时抑制继续推向饱和的积分。
 四路成功提交后才接受新积分。换向先去驱动并等待 50 ms 静止，
 换目标不能清掉无反馈计时。控制线程可在步间通过 `fb_control_retune`
 按当前输出反算积分，越界时整组拒绝。没有远程调参入口。缺少标定的前馈、
@@ -51,7 +52,7 @@ Twist 的三项是 binary64。兼容从 binary32 精确提升的输入。若三�
 
 逐轮按已经提交的有效输出累计无同向计数的单调时间。
 MCPWM 每周期 500 格，比较值为 `floor(abs(duty) * 500)`，至少一格才可执行。
-控制器的 0.15 幅值上限对应 75 格，设备端仍拒绝所有非零请求。
+控制器的 1.0 幅值上限对应 500 格，设备端仍拒绝所有非零请求。
 只有虚拟电机另有模型给定的死区。比例增益只定义控制律，不能把输出直接换算成轮速。
 
 仿真以最重持续制动 65% 和各轮时间常数的 0.6…1.6 倍为测试范围。
@@ -98,9 +99,15 @@ Python [执行器](../tests/sil/run.py)生成输入、重放和判定。
 - [仿真参数](../tests/sil/model.json)给定四个一阶时间常数、死区、增益和传感器偏置。
   模型独立保存机械符号和几何，另取质量 2 kg、转动惯量 0.04 kg·m²、
   线性阻尼 100 N·s/m 和转动阻尼 2 N·m·s/rad。打滑使编码器与地面真值分离。
-  无负载时，虚拟电机在占空比上限下的稳态轮速为
-  (0.15 − 0.004) × 1.8 = 0.2628 m/s，低于 0.311 m/s 规划上限。
-  这些值不代表实车性能。
+  无负载时，按模型估算维持 0.311 m/s 需要约 17.68% 占空比。
+  当前档采用 100% 上限，另用相同 X 型几何复跑原 15% 限幅的饱和场景。
+  该受限工况的理论稳态上限为 (0.15 − 0.004) × 1.8 = 0.2628 m/s。
+  两者均保留速度规划、反馈检查和失速保护，模型结果不代表实车性能。
+- 饱和场景在第 180 步施加 65% 虚拟负载，保持 100 步后撤除。
+  当前档逐轮检查负载期间请求超过旧上限，最后一秒均速回到目标的
+  ±10% 以内。另记录卸载后单周期轮速峰值。短时超调和末秒均速分别报告，
+  不能用均速判定峰值合格。15% 对照要求四轮均触达原上限。
+  双向 100% 精确削顶用专门的虚拟堵转与测试增益验证，产品增益不变。
 - 直线阶跃为 0.10 m/s。当前档 10 ms 内一计数对应 0.0076159 m/s，
   历史档对应 0.0103133 m/s。稳态平均绝对误差和超调各限本档一个计数。
   自首个 RUN 后 3 s 统计稳态。调节时间取 100 ms 滑动平均真值进入并保持
@@ -121,6 +128,8 @@ ctest --test-dir build-host -R '^(motion|control|sil)\.' --output-on-failure
 cd build-host/sil
 ./simulator < traces/straight.in > replay.csv 2> time_ns.txt
 cmp traces/straight.csv replay.csv
+./simulator --limit-15 < traces/saturation.in > limited.csv 2> limited_ns.txt
+cmp traces/saturation_15.csv limited.csv
 ./simulator_baseline < baseline-traces/straight.in > baseline-replay.csv \
     2> baseline-time_ns.txt
 cmp baseline-traces/straight.csv baseline-replay.csv
