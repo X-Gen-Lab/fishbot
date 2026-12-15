@@ -26,7 +26,8 @@ VECTOR = bytes.fromhex(
     "46425631debc9a7856341289807060504030201021436587d4fe5100d2f902003165a315")
 
 
-def frame(n, state=1, *, mode=1, boot=BOOT, seq=None, permitted=True):
+def frame(n, state=1, *, mode=1, boot=BOOT, seq=None, permitted=True,
+          cycle=None):
     if not n:
         kind = 1
         payload = struct.pack("<16s40s64s12s24s12sIBB", b"x" * 16, b"a" * 40,
@@ -35,8 +36,9 @@ def frame(n, state=1, *, mode=1, boot=BOOT, seq=None, permitted=True):
     else:
         kind = 2
         payload = bytearray(207)
-        end = n * 50000
-        struct.pack_into("<I5Q", payload, 0, n * 5, end - 100, end - 50,
+        cycle = n * 5 if cycle is None else cycle
+        end = cycle * 10000
+        struct.pack_into("<I5Q", payload, 0, cycle, end - 100, end - 50,
                          end, end + 100, end)
         flags = 7 if state == 3 else 0x37
         if permitted and state in (2, 3):
@@ -45,8 +47,9 @@ def frame(n, state=1, *, mode=1, boot=BOOT, seq=None, permitted=True):
         if state == 3:
             struct.pack_into("<B", payload, 92, 15)
             struct.pack_into("<4h", payload, 96, -30, 30, -30, 30)
+    tx_us = end + 200 if n else 200
     body = (struct.pack("<BBHQIQ", 1, kind, len(payload), boot,
-                        n if seq is None else seq, n * 50000 + 200) + payload)
+                        n if seq is None else seq, tx_us) + payload)
     raw = body + struct.pack("<I", zlib.crc32(body))
     return b"@FB1 " + base64.b64encode(raw) + b"\n"
 
@@ -188,6 +191,40 @@ class TestStation(unittest.TestCase):
         self.feed(5)
         self.feed(6)
         self.assertEqual([v[30] for v in self.device.writes], [1, 3])
+        self.check_stop()
+
+    def pending_arm(self):
+        self.start()
+        self.app.drive(20, 0, 0, self.epoch)
+        self.feed(4, cycle=21)
+        deadline = self.app._command_deadline
+        self.feed(5, cycle=25)
+        self.assertEqual(self.app._command_deadline, deadline)
+        self.assertEqual([w[30] for w in self.device.writes], [1])
+
+    def test_one_idle_in_transit_before_arm_ack(self):
+        self.pending_arm()
+        self.app.drive(20, 0, 0, self.epoch)
+        self.feed(6, 2)
+        self.assertEqual([w[30] for w in self.device.writes], [1])
+        self.feed(7, 2)
+        self.assertEqual([w[30] for w in self.device.writes], [1, 2])
+        self.assertEqual(self.device.writes[-1][12:20],
+                         struct.pack("<Q", 350000))
+
+    def test_second_idle_does_not_rearm(self):
+        self.pending_arm()
+        self.app.drive(20, 0, 0, self.epoch)
+        self.feed(6, cycle=28)
+        self.assertEqual([w[30] for w in self.device.writes], [1, 3])
+        self.check_stop()
+
+    def test_release_during_arm_response(self):
+        self.pending_arm()
+        self.app.stop()
+        self.feed(6, 2)
+        self.feed(7, 2)
+        self.assertEqual([w[30] for w in self.device.writes], [1, 3])
         self.check_stop()
 
     def test_release_before_second_armed(self):

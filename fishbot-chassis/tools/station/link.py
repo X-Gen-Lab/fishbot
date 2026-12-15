@@ -19,6 +19,9 @@ HOLD_SECONDS = .150
 COMMAND_TTL_US = 200000
 ZERO = (0, 0, 0)
 HEADER = struct.Struct("<4sQQIhhhBB")
+# At 115200 8N1 the sample and the response take ~31 ms on the wire.
+# The device consumes the request on the next control release.
+ROUND_TRIP_US = ((323 + HEADER.size + 4) * 10_000_000 + 115199) // 115200
 
 
 def packet(sample, op, target=ZERO):
@@ -164,7 +167,19 @@ class Link:
             if self._target == ZERO:
                 return
             state = row["state"]
-            if (self._phase in ("arm_sent", "armed_seen") and state != ARMED
+            if (self._phase == "arm_sent" and state == IDLE and old
+                    and old["state"] == IDLE and row["reason"] == old["reason"]
+                    and row["tx_us"] < self._command_deadline
+                    and 0 < row["end"] - old["tx_us"]
+                    <= ROUND_TRIP_US + self._identity["period_us"]):
+                # One sample can have been taken before ARM was consumed.
+                # Never retry ARM or advance either deadline on this sample.
+                self._tick(now)
+                if self._target != ZERO:
+                    self._phase = "arm_pending"
+                return
+            waiting = self._phase in ("arm_sent", "arm_pending")
+            if ((waiting or self._phase == "armed_seen") and state != ARMED
                     or self._phase == "running" and state != RUN
                     or self._phase == "drive_sent" and state == IDLE):
                 self._stop("启动或运行状态异常，请松开后重新操作")
@@ -180,7 +195,7 @@ class Link:
             if self._phase is None:
                 self._write(ARM)
                 self._phase = "arm_sent"
-            elif self._phase == "arm_sent":
+            elif waiting:
                 # The first ARMED sample can precede the grant within its
                 # cycle. Echo only the next strictly newer ARMED sample.
                 self._phase = "armed_seen"
