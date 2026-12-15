@@ -281,7 +281,7 @@ static void local_stops(void) {
         assert(r.c.state == FB_IDLE && r.c.disabled && !r.writes);
     }
     arm_local(&r);
-    for (unsigned n = 0; n <= 30 && r.c.state != FB_FAULT; ++n) {
+    for (unsigned n = 0; n <= 320 && r.c.state != FB_FAULT; ++n) {
         send(&r, .1);
         step(&r);
     }
@@ -307,25 +307,30 @@ static void local_launch(void) {
                 assert(!r.requested[i] && !r.c.stall_us[i]);
         }
         double peak[4] = {0};
-        uint64_t first = r.f.end;
-        for (unsigned n = 0; n < 30; ++n) {
+        uint64_t first = 0;
+        for (unsigned n = 0; n < 330; ++n) {
             send(&r, sign * .05);
             step(&r);
             if (r.c.state == FB_FAULT)
                 break;
             assert(r.c.state == FB_RUN && r.writes == 4);
+            if (!first && (unsigned)(fabs(r.requested[0]) * 500) > 150)
+                first = r.time;
             for (unsigned i = 0; i < 4; ++i) {
                 double mag = r.requested[i] * sign * r.c.cfg.motor_sign[i];
-                assert(mag > 0 && mag <= .4);
-                if (n >= 20)
+                assert(mag > 0 && mag <= r.c.cfg.max_duty);
+                if (n < 30)
+                    assert(mag <= .4);
+                if (n >= 20 && n < 30)
                     assert(mag < peak[i]); /* No boost beyond 200 ms. */
-                peak[i] = fmax(peak[i], mag);
+                if (n < 20)
+                    peak[i] = fmax(peak[i], mag);
             }
         }
         for (unsigned i = 0; i < 4; ++i)
             assert(peak[i] >= .3);
         assert(r.c.state == FB_FAULT && r.c.reason == FB_STALLED);
-        assert(r.time - first >= 200000 && r.time - first < 300000);
+        assert(first && r.time - first == 3000000 + FB_PERIOD_US);
         assert(!r.c.timing_faults);
         assert(r.c.disabled && !r.c.arm_epoch && !r.writes);
         wait_steps(&r, 12);
@@ -373,8 +378,8 @@ static void local_progress(void) {
         fb_rig_t r;
         int sign = lost % 2 ? -1 : 1;
         arm_local(&r);
-        uint64_t last_progress = r.f.end + 119 * FB_PERIOD_US;
-        for (unsigned n = 0; n < 150; ++n) {
+        uint64_t first = 0;
+        for (unsigned n = 0; n < 450; ++n) {
             /* A delayed start, then 6 or 7 counts per 10 ms near 50 mm/s. */
             for (unsigned i = 0; i < 4; ++i)
                 if (n >= 12 && (n < 120 || i != lost))
@@ -385,15 +390,85 @@ static void local_progress(void) {
             if (n >= 120 && r.c.state == FB_FAULT)
                 break;
             assert(r.c.state == FB_RUN && r.writes == 4);
+            if (n >= 120 && !first &&
+                (unsigned)(fabs(r.requested[lost]) * 500) > 150)
+                first = r.time;
             if (n >= 12 && n < 120)
                 for (unsigned i = 0; i < 4; ++i)
                     assert(!r.c.stall_us[i] && sign * r.c.measured[i] > 0);
         }
         assert(r.c.state == FB_FAULT && r.c.reason == FB_STALLED);
         assert(r.c.failed_wheel == lost + 1 && r.c.disabled && !r.writes);
-        assert(r.time - last_progress < 300000 && !r.c.timing_faults);
+        assert(first && r.time - first == 3000000 + FB_PERIOD_US);
+        assert(!r.c.timing_faults);
     }
     puts("PASS local delayed start, sustained counts and single-wheel loss");
+}
+
+/** \brief Isolate the serial threshold with a one-step unity controller. */
+static void local_stall_boundary(void) {
+    fb_calibration_t g = s_standard;
+    g.commissioned = false;
+    g.ki = 0;
+    g.max_duty = 151. / 500;
+    for (int sign = -1; sign <= 1; sign += 2) {
+        fb_rig_t r;
+        reset_rig(&r);
+        fb_control_init_local(&r.c, &g, ++s_boot_id);
+        wait_steps(&r, 12);
+        r.m.enable = make(&r, r.c.idle_token, 0);
+        r.m.has_enable = true;
+        step(&r);
+        assert(r.c.state == FB_ARMED && !r.writes);
+        for (unsigned n = 0; n < 320; ++n) {
+            /* Even a request just above 30% can still write only 150 ticks. */
+            send(&r, sign * (n % 2 ? .3019 : .30));
+            step(&r);
+            assert(r.c.state == FB_RUN && r.writes == 4);
+            for (unsigned i = 0; i < 4; ++i) {
+                assert((unsigned)(fabs(r.requested[i]) * 500) == 150);
+                assert(!r.c.stall_us[i]);
+            }
+        }
+        send(&r, sign * .35);
+        step(&r);
+        r.f.count[0] += sign * g.encoder_sign[0];
+        r.f.count[1] -= sign * g.encoder_sign[1];
+        send(&r, sign * .35);
+        step(&r);
+        assert(r.c.state == FB_RUN && r.writes == 4);
+        assert(!r.c.stall_us[0]);
+        for (unsigned i = 1; i < 4; ++i)
+            assert(r.c.stall_us[i] == FB_PERIOD_US);
+        send(&r, sign * .30);
+        step(&r);
+        for (unsigned pass = 0; pass < 2; ++pass) {
+            uint64_t first = r.f.end;
+            for (unsigned n = 0; n <= (pass ? 300u : 299u); ++n) {
+                send(&r, sign * .35);
+                step(&r);
+                assert(r.c.state == FB_RUN && r.writes == 4);
+                for (unsigned i = 0; i < 4; ++i) {
+                    assert((unsigned)(fabs(r.requested[i]) * 500) == 151);
+                    assert(r.c.stall_us[i] == r.time - first);
+                }
+            }
+            if (!pass) {
+                /* Interrupt at equality, then require a whole new interval. */
+                send(&r, sign * .30);
+                step(&r);
+                assert(r.c.state == FB_RUN && r.writes == 4);
+                for (unsigned i = 0; i < 4; ++i)
+                    assert((unsigned)(fabs(r.requested[i]) * 500) == 150);
+            }
+            assert(r.time - first == 3000000);
+        }
+        send(&r, sign * .35);
+        step(&r);
+        assert(r.c.state == FB_FAULT && r.c.reason == FB_STALLED);
+        assert(r.c.disabled && !r.writes && !r.c.arm_epoch);
+    }
+    puts("PASS local 150/151 ticks, interrupted hold and strict 3 s limit");
 }
 
 /** \brief           Enforce the configured cap and normal revoke on launch. */
@@ -1249,6 +1324,7 @@ int main(void) {
     local_launch();
     local_breakaway();
     local_progress();
+    local_stall_boundary();
     local_launch_limits();
     grant_time();
     replay_denied();

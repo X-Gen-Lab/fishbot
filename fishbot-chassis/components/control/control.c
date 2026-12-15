@@ -11,6 +11,11 @@
 #include <math.h>
 #include <string.h>
 
+enum {
+    FB_SERIAL_STALL_TICKS = FB_DUTY_TICKS * 30 / 100,
+    FB_SERIAL_STALL_US = 3000000
+};
+
 bool fb_command_window(fb_request_t* r, uint64_t issued, uint64_t epoch_now,
                        uint32_t ttl_ms, uint32_t uncertainty_us,
                        uint64_t received) {
@@ -315,10 +320,23 @@ static bool effective(const fb_controller_t* c, double duty) {
     return fabs(duty) * FB_DUTY_TICKS >= 1 && fabs(duty) > c->cfg.deadband;
 }
 
+/** \brief Match the bridge's truncation, including negative commands. */
+static bool above_serial_threshold(double duty) {
+    return (unsigned)(fabs(duty) * FB_DUTY_TICKS) > FB_SERIAL_STALL_TICKS;
+}
+
 /** \brief           Integrate the old command through a sample or write. */
 static void accrue(fb_controller_t* c, int i, uint64_t now) {
-    bool driven = effective(c, c->duty[i]);
     uint64_t span = now - c->applied_at[i];
+    bool driven = c->local_control ? above_serial_threshold(c->duty[i])
+                                   : effective(c, c->duty[i]);
+    c->applied_at[i] = now;
+    if (driven)
+        c->stall_us[i] = span > UINT32_MAX - c->stall_us[i]
+                             ? UINT32_MAX
+                             : c->stall_us[i] + (uint32_t)span;
+    if (c->local_control)
+        return;
     double dt = span * 1e-6;
     double speed = fabs(c->target[i]);
     if (c->cfg.min_gain_mps > 0) {
@@ -338,13 +356,8 @@ static void accrue(fb_controller_t* c, int i, uint64_t now) {
             goal < start && dt > c->cfg.min_tau_s ? goal : (start + end) * .5;
         speed = fmin(speed, fmax(0., average));
     }
-    if (driven) {
+    if (driven)
         c->stall_distance[i] += speed * dt;
-        c->stall_us[i] = span > UINT32_MAX - c->stall_us[i]
-                             ? UINT32_MAX
-                             : c->stall_us[i] + (uint32_t)span;
-    }
-    c->applied_at[i] = now;
 }
 
 /** \brief           Consume each encoder observation only at sample time. */
@@ -359,8 +372,8 @@ static void progress(fb_controller_t* c, int i, uint64_t now) {
 }
 
 /** \brief Ramp through breakaway only until net travel proves a start.
- *  Never relaunch a running wheel on lost feedback. The no-progress budget
- *  still includes all effective drive, including the ramp itself.
+ *  Never relaunch a running wheel on lost feedback. The same threshold
+ *  applies during the ramp and subsequent velocity regulation.
  */
 static double launch(fb_controller_t* c, unsigned i, uint32_t dt, int sign,
                      double request) {
@@ -384,8 +397,15 @@ static double launch(fb_controller_t* c, unsigned i, uint32_t dt, int sign,
 static bool compute(fb_controller_t* c, uint32_t dt, uint64_t now,
                     double target[4], double integral[4], double duty[4]) {
     const fb_calibration_t* g = &c->cfg;
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 4; ++i) {
         progress(c, i, now);
+        /* Test the confirmed interval, never the next requested output. */
+        if (c->local_control && c->stall_us[i] > FB_SERIAL_STALL_US) {
+            c->failed_wheel = (unsigned)i + 1;
+            halt(c, FB_STALLED, now, true);
+            return false;
+        }
+    }
     if (!fb_plan_step(&c->planner, &g->g, &g->limits, c->cmd, target)) {
         halt(c, FB_BAD_COMMAND, now, false);
         return false;
@@ -433,7 +453,8 @@ static bool compute(fb_controller_t* c, uint32_t dt, uint64_t now,
         /* The next shutdown can complete as late as the next release
          * plus one transaction. Work with differences, even near wrap. */
         uint64_t reserve = 2 * FB_PERIOD_US - (now - c->prev_release);
-        if (effective(c, duty[i]) && c->stall_us[i] >= 300000 - reserve &&
+        if (!c->local_control && effective(c, duty[i]) &&
+            c->stall_us[i] >= 300000 - reserve &&
             c->stall_distance[i] >= g->g.meters_per_count[i]) {
             c->failed_wheel = (unsigned)i + 1;
             halt(c, FB_STALLED, now, true);
@@ -562,6 +583,8 @@ void fb_control_step(fb_controller_t* c, const fb_feedback_t* s,
         /* The previous target and duty own the entire hold, including
          * the interval between feedback and this write acknowledgement. */
         accrue(c, i, c->checked_us);
+        if (c->local_control && !above_serial_threshold(duty[i]))
+            c->stall_us[i] = 0;
         if (duty[i]) {
             int sign = target[i] > 0 ? 1 : -1;
             if (c->cfg.min_gain_mps > 0 && c->direction[i] &&

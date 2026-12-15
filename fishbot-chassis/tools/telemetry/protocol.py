@@ -17,7 +17,7 @@ CRC = Struct("<I")
 FLAGS = (
     "fresh", "commit_valid", "odom_valid", "imu_fused", "off_requested",
     "disabled", "off_failed", "timing_failed", "commissioned", "permitted",
-    "physical_off_confirmed",
+    "physical_off_confirmed", "after_grant",
 )
 
 
@@ -90,6 +90,9 @@ def _sample(data):
             battery_status=6, imu_kind=2, led_failed=1)
     for bit, key in enumerate(FLAGS):
         data[key] = bool(data["flags"] & (1 << bit))
+    if data["after_grant"] and not (
+            data["fresh"] and data["permitted"] and data["state"] == 2):
+        raise ValueError("field_range")
     for key in ("measured", "accel", "gyro"):
         if not all(map(math.isfinite, data[key])):
             raise ValueError("non_finite")

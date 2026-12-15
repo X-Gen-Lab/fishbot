@@ -38,6 +38,8 @@ typedef enum {
  * applied_ticks and drive failure masks always use physical socket order.
  * disabled records the last software off acknowledgment only. There is no
  * independent physical off signal on this product.
+ * after_grant marks a permitted local ARMED sample whose encoder endpoint
+ * strictly follows the current grant. It never extends the grant deadline.
  *
  * Never infer permission from these diagnostics. Read the sensor status
  * and timestamps independently of the control cycle.
@@ -58,7 +60,7 @@ typedef struct {
     uint32_t off_failures, timing_faults, driver_off_failures;
     bool off_requested, disabled, physical_off_confirmed;
     bool off_failed, timing_failed, commissioned, local_control, permitted;
-    bool odom_valid, imu_fused, commit_valid;
+    bool odom_valid, imu_fused, commit_valid, after_grant;
     fb_planar_t pose, twist;
     double measured[4], pose_cov[9], twist_cov[9];
     fb_readings_t sensors;

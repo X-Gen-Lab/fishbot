@@ -20,8 +20,8 @@ PI 保留 Kp = 0.6、Ki = 1.5。`max_duty` 是归一化输出幅值上限，
 
 | 参数 | 当前值 | 用途和取值范围 |
 |---|---:|---|
-| `serial_friction_duty` | 0.18 | 摩擦补偿幅值，范围 [0, 1] |
-| `serial_speed_gain` | 1.25 s/m | 轮速前馈比例，范围 [0, 100) s/m |
+| `serial_friction_duty` | 0.215 | 摩擦补偿幅值，范围 [0, 1] |
+| `serial_speed_gain` | 1.1 s/m | 轮速前馈比例，范围 [0, 100) s/m |
 | `serial_start_duty` | 0.38 | 起步爬升辅助的最大底值，范围 [摩擦补偿幅值, 1] |
 
 仅 `local_control` 使用上述三项，最终输出仍受 `max_duty` 限制。

@@ -156,11 +156,14 @@ size_t fb_telemetry_identity(char* out, size_t capacity,
 }
 
 static uint16_t sample_flags(const fb_snapshot_t* v, bool fresh) {
+    bool after_grant =
+        fresh && v->permitted && v->state == FB_ARMED && v->after_grant;
     return (uint16_t)(fresh | v->commit_valid << 1 | v->odom_valid << 2 |
                       v->imu_fused << 3 | v->off_requested << 4 |
                       v->disabled << 5 | v->off_failed << 6 |
                       v->timing_failed << 7 | v->commissioned << 8 |
-                      v->permitted << 9 | v->physical_off_confirmed << 10);
+                      v->permitted << 9 | v->physical_off_confirmed << 10 |
+                      after_grant << 11);
 }
 
 static void put_readings(fb_packet_t* p, const fb_readings_t* r) {

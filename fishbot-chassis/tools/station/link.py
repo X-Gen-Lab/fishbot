@@ -247,9 +247,9 @@ class Link:
                     failed_wheel=0)
                 self._tracking = True
                 self._phase = "arm_sent"
-            elif waiting:
-                # The first ARMED sample can precede the grant within its
-                # cycle. Echo only the next strictly newer ARMED sample.
+            elif waiting and not row.get("after_grant"):
+                # A grant-cycle endpoint can predate the grant. Without
+                # explicit proof, including on older firmware, wait once.
                 self._phase = "armed_seen"
                 self._last_drive["state"] = ARMED
                 return

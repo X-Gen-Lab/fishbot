@@ -204,13 +204,18 @@ static void start_drive(uint8_t* frame) {
     tick(1);
     assert(s_view.state == FB_IDLE);
     feed(frame + FB_CMD_BYTES - 1, 1, 1);
-    tick(2);
+    tick(1);
     assert(s_view.state == FB_ARMED && s_view.permitted);
+    assert(!s_view.after_grant && s_view.end <= s_control.armed_since);
+    tick(1);
+    assert(s_view.state == FB_ARMED && s_view.permitted);
+    assert(s_view.after_grant && s_view.end > s_control.armed_since);
     uint64_t echo = s_view.end;
     encode(frame, FB_CMD_DRIVE, echo, s_view.cycle);
     feed(frame, FB_CMD_BYTES, 7);
     tick(2);
     assert(s_view.state == FB_RUN && s_view.permitted && !s_view.disabled);
+    assert(!s_view.after_grant);
     assert(s_view.deadline == echo + FB_CMD_TTL_US);
     for (unsigned i = 0; i < 4; ++i)
         assert(s_duty[i] * s_control.cfg.motor_sign[i] > 0);

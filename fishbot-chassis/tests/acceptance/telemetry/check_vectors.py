@@ -58,7 +58,7 @@ def reference(kind, seq, **fields):
                       imu_fused=False, off_requested=True, disabled=good,
                       off_failed=not good, timing_failed=False,
                       commissioned=False, permitted=False,
-                      physical_off_confirmed=False)
+                      physical_off_confirmed=False, after_grant=False)
     return line, fields
 
 

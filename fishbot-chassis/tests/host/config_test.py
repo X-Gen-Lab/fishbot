@@ -35,7 +35,7 @@ assert control["jerk_mps3"] == 170
 assert (control["kp"], control["ki"], control["max_duty"]) == (.6, 1.5, 1.)
 assert control["max_feedback_mps"] == 1.5
 serial = ("serial_friction_duty", "serial_speed_gain", "serial_start_duty")
-assert tuple(control[k] for k in serial) == (.18, 1.25, .38)
+assert tuple(control[k] for k in serial) == (.215, 1.1, .38)
 for k in serial:
     assert f".{k} = {control[k]}," in expected["profile.h"]
 board = source["board"]

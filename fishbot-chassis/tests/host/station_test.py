@@ -27,7 +27,7 @@ VECTOR = bytes.fromhex(
 
 
 def frame(n, state=1, *, mode=1, boot=BOOT, seq=None, permitted=True,
-          cycle=None, stalled=False):
+          cycle=None, stalled=False, after_grant=False):
     if not n:
         kind = 1
         payload = struct.pack("<16s40s64s12s24s12sIBB", b"x" * 16, b"a" * 40,
@@ -43,6 +43,8 @@ def frame(n, state=1, *, mode=1, boot=BOOT, seq=None, permitted=True,
         flags = 7 if state == 3 else 0x37
         if permitted and state in (2, 3):
             flags |= 0x200
+        if after_grant:
+            flags |= 0x800
         struct.pack_into("<5BH", payload, 84, 15, 15, 3, state, 0, flags)
         if state == 3:
             struct.pack_into("<B", payload, 92, 15)
@@ -239,6 +241,39 @@ class TestStation(unittest.TestCase):
         self.assertEqual([w[30] for w in self.device.writes], [1, 2])
         self.assertEqual(self.device.writes[-1][12:20],
                          struct.pack("<Q", 350000))
+
+    def test_first_proven_armed_endpoint_after_pending_idle(self):
+        self.pending_arm()
+        self.app.drive(20, 0, 0, self.epoch)
+        self.feed(6, 2, after_grant=True)
+        self.assertEqual([w[30] for w in self.device.writes], [1, 2])
+        self.assertEqual(self.device.writes[-1][12:20],
+                         struct.pack("<Q", 300000))
+        self.feed(7, 3)
+        self.assertEqual([w[30] for w in self.device.writes], [1, 2, 2])
+
+    def test_grant_proof_does_not_extend_arm_deadline(self):
+        self.start()
+        self.app.drive(20, 0, 0, self.epoch)
+        self.feed(4)
+        self.feed(8, 2, seq=5, after_grant=True)
+        self.assertEqual([w[30] for w in self.device.writes], [1, 3])
+        self.check_stop()
+
+    def test_grant_proof_without_permission_stops(self):
+        self.start()
+        self.app.drive(20, 0, 0, self.epoch)
+        self.feed(4)
+        self.feed(5, 2, permitted=False, after_grant=True)
+        self.assertEqual([w[30] for w in self.device.writes], [1, 3])
+        self.check_stop()
+
+    def test_grant_proof_cannot_restore_released_demand(self):
+        self.pending_arm()
+        self.app.stop()
+        self.feed(6, 2, after_grant=True)
+        self.assertEqual([w[30] for w in self.device.writes], [1, 3])
+        self.check_stop()
 
     def test_second_idle_does_not_rearm(self):
         self.pending_arm()

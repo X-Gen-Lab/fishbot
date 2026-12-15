@@ -102,6 +102,7 @@ class FrameTest(unittest.TestCase):
             (SAMPLE, 196, "f", float("-inf"), "non_finite"),
             (SAMPLE, 84, "B", 16, "field_range"),
             (SAMPLE, 89, "H", 2048, "field_range"),
+            (SAMPLE, 89, "H", 4096, "field_range"),
             (SAMPLE, 201, "B", 12, "field_range"),
             (HEALTH, 182, "B", 2, "field_range"),
             (EVENT, 0, "I", 0, "event_source"),
@@ -120,6 +121,20 @@ class FrameTest(unittest.TestCase):
                 kind = LINES.index(line) % 4 + 1
                 with self.assertRaisesRegex(ValueError, f"^{code}$"):
                     decode_line(envelope(kind, raw))
+
+    def test_after_grant_requires_fresh_permitted_armed_sample(self):
+        raw = payload(SAMPLE)
+        raw[87] = 2
+        flags = 55 | (1 << 9) | (1 << 11)
+        struct.pack_into("<H", raw, 89, flags)
+        self.assertTrue(decode_line(envelope(2, raw))["after_grant"])
+        for state, invalid in ((1, flags), (3, flags), (2, flags ^ 1),
+                               (2, flags ^ (1 << 9))):
+            with self.subTest(state=state, flags=invalid):
+                raw[87] = state
+                struct.pack_into("<H", raw, 89, invalid)
+                with self.assertRaisesRegex(ValueError, "^field_range$"):
+                    decode_line(envelope(2, raw))
 
     def test_control_and_sensor_events(self):
         for source in range(3, 8):

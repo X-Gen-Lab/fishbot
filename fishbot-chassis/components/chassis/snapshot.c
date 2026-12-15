@@ -104,6 +104,7 @@ bool fb_chassis_read(fb_snapshot_t* out) {
         !retrying && fresh && (out->commissioned || out->local_control) &&
         out->arm_epoch && (out->state == FB_RUN || out->state == FB_ARMED) &&
         now < out->deadline && fb_mailbox_current(epoch);
+    out->after_grant = out->after_grant && out->permitted;
     return fresh;
 }
 
@@ -128,6 +129,8 @@ static void status(fb_snapshot_t* out, const fb_controller_t* c, uint64_t now) {
     out->idle_token = c->idle_token;
     out->arm_epoch = c->arm_epoch;
     out->state = c->state;
+    out->after_grant =
+        c->local_control && c->state == FB_ARMED && out->end > c->armed_since;
     out->reason = c->reason;
     out->faults = c->faults;
     out->worst_us = c->worst_us;
