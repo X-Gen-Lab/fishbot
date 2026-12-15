@@ -196,6 +196,29 @@ static void encode(uint8_t* frame, uint8_t op, uint64_t echo, uint32_t seq) {
     put(frame + 32, ~crc, 4);
 }
 
+/** \brief Check the guard inclusively and retain the 2 s token boundary. */
+static void idle_renewal(uint8_t* frame) {
+    tick(1);
+    uint64_t token = s_view.idle_token;
+    assert(token && s_view.end == s_control.idle_since);
+    tick(191);
+    assert(s_view.end - s_control.idle_since == 1910000);
+    assert(!s_view.arm_deferred && s_view.idle_token == token);
+    tick(1);
+    assert(s_view.end - s_control.idle_since == 1920000);
+    assert(s_view.arm_deferred && s_view.idle_token == token);
+    tick(7);
+    assert(s_view.arm_deferred && s_view.idle_token == token);
+    /* A late ARM still names the expiring token. Never carry it over. */
+    encode(frame, FB_CMD_ARM, s_view.end, s_view.cycle);
+    feed(frame, FB_CMD_BYTES, 1);
+    tick(1);
+    assert(s_view.state == FB_IDLE && s_view.idle_token != token);
+    assert(s_view.arm_deferred && s_view.end == s_control.idle_since);
+    tick(1);
+    assert(s_view.state == FB_IDLE && !s_view.arm_deferred);
+}
+
 static void start_drive(uint8_t* frame) {
     tick(15);
     assert(s_view.state == FB_IDLE && !s_view.permitted && s_view.idle_token);
@@ -235,6 +258,7 @@ int main(void) {
     assert(fb_serial_start(s_boot));
 
     uint8_t frames[2 * FB_CMD_BYTES];
+    idle_renewal(frames);
     tick(15);
     encode(frames, FB_CMD_DRIVE, s_view.end, s_view.cycle);
     feed(frames, FB_CMD_BYTES, 3);

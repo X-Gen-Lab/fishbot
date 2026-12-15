@@ -238,6 +238,10 @@ class Link:
             self._tick(now)
             if self._target == ZERO or self._last_cycle == row["cycle"]:
                 return
+            # Wait only before the first ARM. A deferred IDLE frame never
+            # renews the operator's hold or retries a pending request.
+            if self._phase is None and row.get("arm_deferred"):
+                return
             self._last_cycle = row["cycle"]
             if self._phase is None:
                 self._write(ARM)

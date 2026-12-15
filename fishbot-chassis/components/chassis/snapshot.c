@@ -10,6 +10,9 @@
 #include "mailbox.h"
 #include <string.h>
 
+/* Leave time for FB1 transmission, the ARM reply and its next release. */
+enum { FB_ARM_GUARD_US = 80000 };
+
 /* Hold this lock only for fixed-size copies, queue updates, arithmetic and
  * the clock check. No calls to logs, peripherals or other task locks. */
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -105,6 +108,8 @@ bool fb_chassis_read(fb_snapshot_t* out) {
         out->arm_epoch && (out->state == FB_RUN || out->state == FB_ARMED) &&
         now < out->deadline && fb_mailbox_current(epoch);
     out->after_grant = out->after_grant && out->permitted;
+    out->arm_deferred = out->arm_deferred && fresh && out->boot == FB_READY &&
+                        out->raw_valid == 15 && out->valid == 15;
     return fresh;
 }
 
@@ -131,6 +136,11 @@ static void status(fb_snapshot_t* out, const fb_controller_t* c, uint64_t now) {
     out->state = c->state;
     out->after_grant =
         c->local_control && c->state == FB_ARMED && out->end > c->armed_since;
+    out->arm_deferred =
+        c->local_control && c->state == FB_IDLE && c->idle_token &&
+        c->disabled &&
+        (out->end <= c->idle_since ||
+         out->end - c->idle_since >= FB_IDLE_TOKEN_US - FB_ARM_GUARD_US);
     out->reason = c->reason;
     out->faults = c->faults;
     out->worst_us = c->worst_us;

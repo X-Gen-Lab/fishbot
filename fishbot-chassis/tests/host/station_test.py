@@ -27,7 +27,7 @@ VECTOR = bytes.fromhex(
 
 
 def frame(n, state=1, *, mode=1, boot=BOOT, seq=None, permitted=True,
-          cycle=None, stalled=False, after_grant=False):
+          cycle=None, stalled=False, after_grant=False, arm_deferred=False):
     if not n:
         kind = 1
         payload = struct.pack("<16s40s64s12s24s12sIBB", b"x" * 16, b"a" * 40,
@@ -45,6 +45,8 @@ def frame(n, state=1, *, mode=1, boot=BOOT, seq=None, permitted=True,
             flags |= 0x200
         if after_grant:
             flags |= 0x800
+        if arm_deferred:
+            flags |= 0x1000
         struct.pack_into("<5BH", payload, 84, 15, 15, 3, state, 0, flags)
         if state == 3:
             struct.pack_into("<B", payload, 92, 15)
@@ -213,6 +215,50 @@ class TestStation(unittest.TestCase):
         self.app.stop()
         self.feed(4)
         self.assertEqual([v[30] for v in self.device.writes], [3])
+
+    def test_defer_until_first_usable_idle_endpoint(self):
+        self.start()
+        self.app.drive(20, 0, 0, self.epoch)
+        expiry = self.app._expiry
+        self.feed(4, cycle=195, arm_deferred=True)
+        self.feed(5, cycle=201, arm_deferred=True)
+        self.assertFalse(self.device.writes)
+        self.assertIsNone(self.app._command_deadline)
+        self.assertEqual(self.app._expiry, expiry)
+        self.app.drive(20, 0, 0, self.epoch)
+        self.feed(6, cycle=206)
+        self.feed(7, 2, cycle=211, after_grant=True)
+        self.assertEqual([w[30] for w in self.device.writes], [1, 2])
+        self.assertEqual(self.device.writes[0][12:20],
+                         struct.pack("<Q", 2060000))
+
+    def test_deferred_arm_respects_release(self):
+        self.start()
+        self.app.drive(20, 0, 0, self.epoch)
+        self.feed(4, arm_deferred=True)
+        self.app.stop()
+        self.feed(5)
+        self.assertEqual([w[30] for w in self.device.writes], [3])
+        self.check_stop()
+
+    def test_deferred_arm_respects_expiry(self):
+        self.start()
+        self.app.drive(20, 0, 0, self.epoch)
+        self.feed(4, arm_deferred=True)
+        self.feed(5, arm_deferred=True)
+        self.clock = self.app._expiry
+        self.app._tick(self.clock)
+        self.feed(6)
+        self.assertEqual([w[30] for w in self.device.writes], [3])
+        self.check_stop()
+
+    def test_deferred_idle_after_arm_does_not_retry(self):
+        self.pending_arm()
+        self.app.drive(20, 0, 0, self.epoch)
+        self.feed(6, arm_deferred=True)
+        self.feed(7)
+        self.assertEqual([w[30] for w in self.device.writes], [1, 3])
+        self.check_stop()
 
     def test_aborted_arm_does_not_retry(self):
         self.start()

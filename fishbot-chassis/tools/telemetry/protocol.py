@@ -17,7 +17,7 @@ CRC = Struct("<I")
 FLAGS = (
     "fresh", "commit_valid", "odom_valid", "imu_fused", "off_requested",
     "disabled", "off_failed", "timing_failed", "commissioned", "permitted",
-    "physical_off_confirmed", "after_grant",
+    "physical_off_confirmed", "after_grant", "arm_deferred",
 )
 
 
@@ -92,6 +92,13 @@ def _sample(data):
         data[key] = bool(data["flags"] & (1 << bit))
     if data["after_grant"] and not (
             data["fresh"] and data["permitted"] and data["state"] == 2):
+        raise ValueError("field_range")
+    if data["arm_deferred"] and not (
+            data["boot"] == 3 and data["state"] == 1 and data["fresh"]
+            and data["disabled"] and data["off_requested"]
+            and not data["permitted"] and not data["commissioned"]
+            and data["raw_valid"] == data["valid"] == 15
+            and not data["write_mask"] and not any(data["applied_ticks"])):
         raise ValueError("field_range")
     for key in ("measured", "accel", "gyro"):
         if not all(map(math.isfinite, data[key])):

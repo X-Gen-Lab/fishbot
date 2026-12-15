@@ -40,6 +40,8 @@ typedef enum {
  * independent physical off signal on this product.
  * after_grant marks a permitted local ARMED sample whose encoder endpoint
  * strictly follows the current grant. It never extends the grant deadline.
+ * arm_deferred marks a local IDLE endpoint too close to token rotation to
+ * echo in a new ARM request. No token or grant is issued by this flag.
  *
  * Never infer permission from these diagnostics. Read the sensor status
  * and timestamps independently of the control cycle.
@@ -60,7 +62,7 @@ typedef struct {
     uint32_t off_failures, timing_faults, driver_off_failures;
     bool off_requested, disabled, physical_off_confirmed;
     bool off_failed, timing_failed, commissioned, local_control, permitted;
-    bool odom_valid, imu_fused, commit_valid, after_grant;
+    bool odom_valid, imu_fused, commit_valid, after_grant, arm_deferred;
     fb_planar_t pose, twist;
     double measured[4], pose_cov[9], twist_cov[9];
     fb_readings_t sensors;

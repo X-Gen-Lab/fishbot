@@ -103,6 +103,7 @@ class FrameTest(unittest.TestCase):
             (SAMPLE, 84, "B", 16, "field_range"),
             (SAMPLE, 89, "H", 2048, "field_range"),
             (SAMPLE, 89, "H", 4096, "field_range"),
+            (SAMPLE, 89, "H", 8192, "field_range"),
             (SAMPLE, 201, "B", 12, "field_range"),
             (HEALTH, 182, "B", 2, "field_range"),
             (EVENT, 0, "I", 0, "event_source"),
@@ -135,6 +136,22 @@ class FrameTest(unittest.TestCase):
                 struct.pack_into("<H", raw, 89, invalid)
                 with self.assertRaisesRegex(ValueError, "^field_range$"):
                     decode_line(envelope(2, raw))
+
+    def test_arm_deferred_requires_idle_feedback(self):
+        raw = payload(SAMPLE)
+        flags = 55 | (1 << 12)
+        struct.pack_into("<H", raw, 89, flags)
+        self.assertTrue(decode_line(envelope(2, raw))["arm_deferred"])
+        for offset, value in ((84, 14), (85, 0), (86, 2), (87, 2),
+                              (89, flags ^ 1), (89, flags ^ (1 << 4)),
+                              (89, flags ^ (1 << 5)), (89, flags | (1 << 8)),
+                              (89, flags | (1 << 9)), (92, 1), (96, 1)):
+            with self.subTest(offset=offset, value=value):
+                broken = raw.copy()
+                fmt = "<H" if offset == 89 else "<B"
+                struct.pack_into(fmt, broken, offset, value)
+                with self.assertRaisesRegex(ValueError, "^field_range$"):
+                    decode_line(envelope(2, broken))
 
     def test_control_and_sensor_events(self):
         for source in range(3, 8):

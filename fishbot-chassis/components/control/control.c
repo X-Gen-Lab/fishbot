@@ -234,7 +234,7 @@ static void supervise(fb_controller_t* c, const fb_mailbox_t* m, uint64_t now) {
         return;
     }
     if (c->state == FB_IDLE) {
-        if (now - c->idle_since >= 2000000)
+        if (now - c->idle_since >= FB_IDLE_TOKEN_US)
             idle(c, now);
         const fb_request_t* r = &m->enable;
         if (!m->has_enable || !c->idle_token || r->session != c->session ||
@@ -331,7 +331,17 @@ bool fb_control_retune(fb_controller_t* c, double kp, double ki) {
         if (c->state == FB_RUN && (c->cfg.channel_mask & (1u << i)) &&
             c->target[i] != 0 && !c->reversing_us[i]) {
             double p = kp, rate = ki;
-            tracking(c, i, c->target[i], &p, &rate);
+            if (tracking(c, i, c->target[i], &p, &rate)) {
+                /* Keep the unmodulated center. The written duty includes
+                 * dither, which must not become a permanent PI offset. */
+                double error = c->target[i] - c->measured[i];
+                double limit = fmin(c->cfg.max_duty, c->cfg.serial_start_duty);
+                double trim = fmin(limit, c->cfg.serial_friction_duty);
+                next[i] = c->integral[i] + (c->cfg.kp - kp) * error;
+                if (!(fabs(next[i]) <= trim))
+                    return false;
+                continue;
+            }
             next[i] = c->duty[i] * c->cfg.motor_sign[i] -
                       feedforward(c, c->target[i]) -
                       p * (c->target[i] - c->measured[i]);
@@ -410,10 +420,6 @@ static double launch(fb_controller_t* c, unsigned i, uint32_t dt, int sign,
     const fb_calibration_t* g = &c->cfg;
     if (!c->local_control || !g->serial_start_duty)
         return request;
-    if (c->target[i] * sign <= 0 || c->direction[i] != sign) {
-        c->launch_us[i] = 0;
-        c->launch_counts[i] = 0;
-    }
     if (c->launch_counts[i] >= 3 || c->launch_us[i] >= 200000)
         return request;
     c->launch_us[i] += dt;
@@ -421,6 +427,29 @@ static double launch(fb_controller_t* c, unsigned i, uint32_t dt, int sign,
         return request;
     double ramp = fmin(1., c->launch_us[i] * 1e-5);
     return sign * fmin(g->max_duty, ramp * g->serial_start_duty);
+}
+
+/** \brief Reduce stick-slip after a missed edge. Allow at least one nominal
+ *  count and four releases before adding temporary friction compensation.
+ *  This term never changes the integral. The stall timer still observes
+ *  the final confirmed output, including compensation and dither.
+ */
+static double crawl_bias(fb_controller_t* c, unsigned i, double target,
+                         uint32_t dt) {
+    if (c->target[i] * target <= 0 || c->measured[i] ||
+        c->direction[i] * target <= 0) {
+        c->crawl_gap_us[i] = 0;
+        return 0;
+    }
+    if (c->crawl_gap_us[i] < 500000)
+        c->crawl_gap_us[i] += dt;
+    double age = c->crawl_gap_us[i] * 1e-6;
+    double speed = fabs(target);
+    double step = c->cfg.g.meters_per_count[i];
+    if (age <= .04 || age * speed <= step)
+        return 0;
+    double delay = age - fmax(.04, step / speed);
+    return fmin(1., delay * 10.) * c->cfg.serial_friction_duty;
 }
 
 /** \brief Alternate short drive and relief intervals at crawl speed.
@@ -454,11 +483,19 @@ static bool compute(fb_controller_t* c, uint32_t dt, uint64_t now,
         return false;
     }
     for (int i = 0; i < 4; ++i) {
-        if (!(g->channel_mask & (1u << i)) || target[i] == 0) {
+        int sign = (target[i] > 0) - (target[i] < 0);
+        /* A new demand direction owns its own breakaway evidence. Keep
+         * the confirmed direction and stall timer until the next write. */
+        if (c->local_control &&
+            (c->target[i] * sign <= 0 || c->direction[i] != sign)) {
+            c->launch_us[i] = 0;
+            c->launch_counts[i] = 0;
+            c->crawl_gap_us[i] = 0;
+        }
+        if (!(g->channel_mask & (1u << i)) || !sign) {
             c->reversing_us[i] = 0;
             continue;
         }
-        int sign = target[i] > 0 ? 1 : -1;
         if (c->direction[i] && sign != c->direction[i] &&
             c->quiet_us[i] < 50000) {
             c->reversing_us[i] += dt;
@@ -496,12 +533,14 @@ static bool compute(fb_controller_t* c, uint32_t dt, uint64_t now,
              * A wheel ahead of its target can coast, never reverse. */
             double trim = fmin(limit, g->serial_friction_duty);
             integral[i] = fmax(-trim, fmin(trim, next));
-            double mag = sign * (p + integral[i]);
+            double mag =
+                sign * (p + integral[i]) + crawl_bias(c, i, target[i], dt);
             duty[i] = g->motor_sign[i] * sign *
                       crawl_output(c, fabs(target[i]), mag, limit);
             c->launch_us[i] = 200000;
             continue;
         }
+        c->crawl_gap_us[i] = 0;
         double request = fmax(-limit, fmin(limit, p + integral[i]));
         duty[i] = g->motor_sign[i] * launch(c, i, dt, sign, request);
         /* A speed overshoot can reduce torque to zero, never reverse the
@@ -690,6 +729,7 @@ measured:
 
 void fb_control_off(fb_controller_t* c, const fb_actuator_t* a) {
     memset(c->launch_us, 0, sizeof c->launch_us);
+    memset(c->crawl_gap_us, 0, sizeof c->crawl_gap_us);
     memset(c->launch_counts, 0, sizeof c->launch_counts);
     memset(c->integral, 0, sizeof c->integral);
     memset(c->duty, 0, sizeof c->duty);

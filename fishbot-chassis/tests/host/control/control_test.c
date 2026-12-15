@@ -470,7 +470,9 @@ static void local_trim(void) {
         double before = fabs(r.requested[0]);
         double bias = sign * r.c.integral[0];
         assert(bias > 0 && before <= r.c.cfg.serial_start_duty);
+        assert(r.c.crawl_gap_us[0] == 11 * FB_PERIOD_US);
         for (unsigned i = 1; i < 4; ++i) {
+            assert(!r.c.crawl_gap_us[i]);
             assert(before > fabs(r.requested[i]));
             assert(sign * r.c.integral[i] < 0);
         }
@@ -478,6 +480,7 @@ static void local_trim(void) {
         send(&r, sign * .005);
         step(&r);
         assert(fabs(r.requested[0]) < before && sign * r.c.integral[0] < bias);
+        assert(!r.c.crawl_gap_us[0]);
 
         /* One late edge postpones just that wheel's reverse. */
         bool reversed = false, waited = false;
@@ -505,6 +508,8 @@ static void local_trim(void) {
         r.m.revoke = true;
         step(&r);
         assert(r.c.state == FB_STOP && !r.writes && r.c.disabled);
+        for (unsigned i = 0; i < 4; ++i)
+            assert(!r.c.crawl_gap_us[i]);
         wait_steps(&r, 12);
         assert(r.c.state == FB_IDLE && !r.c.arm_epoch);
         r.m.enable = make(&r, r.c.idle_token, 0);
@@ -520,6 +525,86 @@ static void local_trim(void) {
         }
     }
     puts("PASS independent crawl trim, edge response, reversal and re-arm");
+}
+
+/** \brief Retuning at either dither phase must preserve the PI center. */
+static void local_crawl_retune(void) {
+    for (int sign = -1; sign <= 1; sign += 2) {
+        fb_rig_t r;
+        arm_local(&r);
+        for (unsigned n = 0; n < 6; ++n) {
+            send(&r, sign * .005);
+            step(&r);
+            assert(r.c.state == FB_RUN && r.writes == 4);
+            if (n < 4)
+                continue;
+            double before[4];
+            memcpy(before, r.c.integral, sizeof before);
+            double kp = r.c.cfg.kp, ki = r.c.cfg.ki;
+            /* This would fit the bridge limit but exceed the crawl trim. */
+            assert(!fb_control_retune(&r.c, 70., ki + 1));
+            assert(r.c.cfg.kp == kp && r.c.cfg.ki == ki);
+            assert(!memcmp(before, r.c.integral, sizeof before));
+            assert(fb_control_retune(&r.c, kp, ki + 1));
+            assert(!memcmp(before, r.c.integral, sizeof before));
+            assert(fb_control_retune(&r.c, kp + .2, ki));
+            for (unsigned i = 0; i < 4; ++i) {
+                double e = r.c.target[i] - r.c.measured[i];
+                assert(fabs(r.c.integral[i] - (before[i] - .2 * e)) < 1e-12);
+            }
+        }
+    }
+    puts("PASS local crawl retune at both phases and trim headroom");
+}
+
+/** \brief A crawl reversal cannot inherit three edges or retry a launch. */
+static void local_crawl_history(void) {
+    for (int sign = -1; sign <= 1; sign += 2) {
+        fb_rig_t r;
+        arm_local(&r);
+        for (unsigned n = 0; n < 6; ++n) {
+            if (n == 4)
+                for (unsigned i = 0; i < 4; ++i)
+                    r.f.count[i] += 3 * sign * r.c.cfg.encoder_sign[i];
+            send(&r, sign * .05);
+            step(&r);
+        }
+        for (unsigned i = 0; i < 4; ++i)
+            assert(r.c.launch_counts[i] == 3 && r.c.direction[i] == sign);
+        for (unsigned n = 0; n < 15; ++n) {
+            send(&r, -sign * .005);
+            step(&r);
+            assert(r.c.state == FB_RUN && r.writes == 4);
+        }
+        for (unsigned i = 0; i < 4; ++i) {
+            assert(r.c.direction[i] == -sign);
+            assert(!r.c.launch_counts[i]);
+        }
+        /* No edges since reversal. Increasing the same signed demand
+         * must not start a second breakaway ramp. */
+        for (unsigned n = 0; n < 5; ++n) {
+            send(&r, -sign * .05);
+            step(&r);
+            assert(r.c.state == FB_RUN && r.writes == 4);
+            for (unsigned i = 0; i < 4; ++i) {
+                assert(!r.c.launch_counts[i] && r.c.launch_us[i] >= 200000);
+                assert(-sign * r.c.cfg.motor_sign[i] * r.requested[i] > .15);
+            }
+        }
+        for (unsigned n = 0; n < 8; ++n) {
+            if (!n)
+                for (unsigned i = 0; i < 4; ++i)
+                    r.f.count[i] -= 3 * sign * r.c.cfg.encoder_sign[i];
+            send(&r, 0);
+            step(&r);
+        }
+        for (unsigned i = 0; i < 4; ++i) {
+            assert(!r.c.target[i] && !r.requested[i] && !r.c.integral[i]);
+            assert(!r.c.launch_us[i] && !r.c.launch_counts[i]);
+            assert(r.c.direction[i] == -sign);
+        }
+    }
+    puts("PASS local reversal, crawl handoff and zero demand history");
 }
 
 /** \brief Reject invalid gain schedules even without the generator. */
@@ -1471,6 +1556,8 @@ int main(void) {
     local_crawl_loss();
     local_trim();
     local_trim_limits();
+    local_crawl_retune();
+    local_crawl_history();
     local_stall_boundary();
     local_launch_limits();
     grant_time();
