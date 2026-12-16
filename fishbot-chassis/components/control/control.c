@@ -471,15 +471,25 @@ static double crawl_bias(const fb_controller_t* c, unsigned i, double target,
     /* Below one count per four periods the PI may still be paying off
      * an earlier burst. A returning edge needs no extra kick. Limit a
      * rollback to the friction center, without erasing the elapsed gap. */
-    if (speed * .04 < step && target * c->integral[i] < 0 && age < .25) {
+    if (speed * .04 < step && target * c->integral[i] < 0 &&
+        c->crawl[i].gap_us < 250000) {
         if (target * c->measured[i] > 0)
             return mag;
         double friction = c->cfg.serial_friction_duty;
-        double rise =
-            c->measured[i] != 0 ? 0 : fmin(1., fmax(0., (age - .17) / .05));
-        double ceiling =
-            friction + rise * (c->cfg.serial_start_duty - friction);
-        assisted = fmin(assisted, ceiling);
+        if (c->measured[i])
+            return fmin(assisted, friction);
+        /* Use the rising phase to approach breakaway before a long gap.
+         * Keep the relief phase free of the accumulating boost. A silent
+         * encoder still reaches the continuous recovery output. */
+        if (c->crawl[i].gap_us < 220000 && c->cfg.serial_dither_duty) {
+            if (!(c->cycle & 1u))
+                return fmin(mag, friction);
+            double extra = fmax(0., c->cfg.serial_start_duty - friction -
+                                        c->cfg.serial_dither_duty);
+            double pulse = fmin(1., delay / .06) * friction +
+                           fmin(1., fmax(0., (delay - .06) / .08)) * extra;
+            return fmax(mag, pulse);
+        }
     }
     return assisted;
 }

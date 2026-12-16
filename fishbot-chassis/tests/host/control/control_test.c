@@ -512,6 +512,15 @@ static void local_crawl_recoil(void) {
                 send(&r, sign * .001);
                 step(&r);
                 assert(r.c.state == FB_RUN && r.writes == 4);
+                if (n >= 17 && n <= 19) {
+                    double mag = fabs(r.requested[0]);
+                    double friction = r.c.cfg.serial_friction_duty;
+                    assert(sign * r.c.integral[0] < 0);
+                    if (r.c.cycle & 1u)
+                        assert(mag >= friction + r.c.cfg.serial_dither_duty);
+                    else
+                        assert(mag <= friction);
+                }
                 if (n == gap + 2 || n == gap + 3) {
                     double peak = r.c.cfg.serial_friction_duty +
                                   r.c.cfg.serial_dither_duty;
