@@ -288,6 +288,32 @@ class TestStation(unittest.TestCase):
         self.assertEqual(self.device.writes[-1][12:20],
                          struct.pack("<Q", 350000))
 
+    def test_buffered_idle_before_arm_ack(self):
+        self.start()
+        self.app.drive(3, 0, 0, self.epoch)
+        self.feed(4)
+        deadline = self.app._command_deadline
+        expiry = self.app._expiry
+        # Five device cycles apart, only 31 ms apart at the receiver.
+        self.clock -= .019
+        self.feed(5)
+        self.assertEqual([w[30] for w in self.device.writes], [1])
+        self.assertEqual(self.app._command_deadline, deadline)
+        self.assertEqual(self.app._expiry, expiry)
+        self.feed(6, 2, after_grant=True)
+        self.assertEqual([w[30] for w in self.device.writes], [1, 2])
+
+    def test_buffered_idle_cannot_hide_late_ack_or_skip_slot(self):
+        old = dict(tx_us=34760657, cycle=3471)
+        row = dict(end=34805144, cycle=3476)
+        self.assertTrue(link._arm_in_transit(old, row, .031, 10000))
+        self.assertFalse(link._arm_in_transit(old, row, .050, 10000))
+        self.assertFalse(link._arm_in_transit(old, row, -.001, 10000))
+        self.assertFalse(link._arm_in_transit(
+            old, dict(row, cycle=3477), .031, 10000))
+        self.assertFalse(link._arm_in_transit(
+            old, dict(row, end=34810658), .031, 10000))
+
     def test_first_proven_armed_endpoint_after_pending_idle(self):
         self.pending_arm()
         self.app.drive(20, 0, 0, self.epoch)

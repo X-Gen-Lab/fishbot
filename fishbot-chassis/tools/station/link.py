@@ -27,6 +27,19 @@ HEADER = struct.Struct("<4sQQIhhhBB")
 ROUND_TRIP_US = ((323 + HEADER.size + 4) * 10_000_000 + 115199) // 115200
 
 
+def _arm_in_transit(old, row, elapsed, period):
+    """Check a single IDLE reply against one serial round trip."""
+    budget_us = ROUND_TRIP_US + period
+    device_us = row["end"] - old["tx_us"]
+    if device_us <= 0:
+        return False
+    # A buffered USB read can deliver the ARM source sample late. Bound
+    # this case by the same host interval and one 20 Hz device slot.
+    return (device_us <= budget_us or
+            (row["cycle"] - old["cycle"] <= 5 and device_us <= 50000
+             and 0 <= elapsed <= budget_us / 1e6))
+
+
 def packet(sample, op, target=ZERO):
     """Echo the original 64-bit device clock and boot ID, never browser data."""
     body = HEADER.pack(b"FBV1", sample["boot_id"], sample["end"],
@@ -180,7 +193,7 @@ class Link:
         elif kind == "sample":
             self.seq += 1
             self._sample_target = self._target
-            old = self._sample
+            old, received = self._sample, self._sample_at
             state = row["state"]
             check_off = state == FAULT or self._reset_boot is not None
             if (not old or state not in (IDLE, FAULT) or old["state"] != state
@@ -217,8 +230,8 @@ class Link:
             if (self._phase == "arm_sent" and state == IDLE and old
                     and old["state"] == IDLE and row["reason"] == old["reason"]
                     and row["tx_us"] < self._command_deadline
-                    and 0 < row["end"] - old["tx_us"]
-                    <= ROUND_TRIP_US + self._identity["period_us"]):
+                    and _arm_in_transit(old, row, now - received,
+                                        self._identity["period_us"])):
                 # One sample can have been taken before ARM was consumed.
                 # Never retry ARM or advance either deadline on this sample.
                 self._tick(now)
