@@ -1,5 +1,6 @@
 """Exclusive serial session, bounded operator demand and FB1 telemetry."""
 
+from collections import deque
 from copy import deepcopy
 import math
 from pathlib import Path
@@ -75,7 +76,8 @@ def _display(row):
 class Link:
     """Only the reader advances an active demand, once per fresh FB1 sample."""
 
-    def __init__(self, out):
+    def __init__(self, out, imu_profile=None):
+        self._imu_profile = imu_profile
         self.out = Path(out).expanduser().resolve()
         if self.out.is_relative_to(Path(__file__).resolve().parents[3]):
             raise ValueError("录制目录必须位于代码仓库之外")
@@ -95,6 +97,9 @@ class Link:
         self._clear()
 
     def _clear(self):
+        # The browser polls at 10 Hz. Keep all intervening 20 Hz endpoints,
+        # including their original commands, for display and integration.
+        self._recent = deque(maxlen=8)
         self._identity = self._sample = self._health = None
         self._off_error = False
         self._last_drive = None
@@ -179,6 +184,7 @@ class Link:
     def _accept(self, row, now):
         kind = row["kind"]
         if kind == "error":
+            self._recent.clear()
             self._stop("串口帧异常，已撤销速度请求")
             self._sample = self._quiet = None
             return
@@ -194,6 +200,7 @@ class Link:
             self._clear()
             self.error = "设备或启动标识变化，请重新确认"
         if row["quality"]:
+            self._recent.clear()
             self._stop("串口数据中断，已撤销速度请求")
             self._sample = self._quiet = None
         if kind == "identity":
@@ -221,9 +228,14 @@ class Link:
             self._sample, self._sample_at = row, now
             if old and (row["cycle"] <= old["cycle"] or
                         row["end"] <= old["end"]):
+                self._recent.clear()
                 self._stop("控制周期未递增")
                 self._sample = self._quiet = None
                 return
+            # A bad non-sample frame can clear the batch without advancing
+            # the sample number. Tell the UI where integration must restart.
+            self._recent.append((self.seq, row, self._sample_target,
+                                 not self._recent))
             if self._tracking and not row["quality"]:
                 # STOP or a health record can cancel the host target before
                 # the first terminal sample arrives. Keep its original cause.
@@ -491,6 +503,9 @@ class Link:
                 ports=self._ports, connected=self._connected(), port=self.port,
                 identity=_display(self._identity),
                 sample=_display(self._sample), health=_display(self._health),
+                imu_profile=self._imu_profile,
+                recent=[dict(seq=n, sample=_display(r), target=list(t), gap=g)
+                        for n, r, t, g in self._recent],
                 last_drive=deepcopy(self._last_drive),
                 ready=self._reset_boot is None and self._ready(now),
                 seq=self.seq, can_recover=self._can_recover(now),

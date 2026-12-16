@@ -80,6 +80,37 @@ set_tests_properties(
 )
 
 set(accept "${FB_ROOT}/tests/acceptance")
+foreach(test odometry motion_matrix)
+    add_test(
+        NAME commissioning.${test}
+        COMMAND "${PYTHON}" -B "${accept}/check_${test}.py"
+    )
+    set_tests_properties(
+        commissioning.${test}
+        PROPERTIES LABELS host TIMEOUT 90
+    )
+endforeach()
+add_test(
+    NAME commissioning.imu_capture
+    COMMAND "${PYTHON}" -B "${accept}/calibration/test_imu_capture.py"
+)
+set_tests_properties(
+    commissioning.imu_capture
+    PROPERTIES LABELS host TIMEOUT 90
+)
+find_program(FB_NODE NAMES node node.exe)
+if(FB_NODE)
+    foreach(test direction position)
+        add_test(
+            NAME station.${test}
+            COMMAND "${FB_NODE}" "station_${test}_test.js"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        )
+        set_tests_properties(station.${test} PROPERTIES LABELS host TIMEOUT 90)
+    endforeach()
+else()
+    message(STATUS "Install Node.js 18+ to run the station UI tests")
+endif()
 add_executable(
     encoder_test
     "${accept}/telemetry/encoder_test.c"

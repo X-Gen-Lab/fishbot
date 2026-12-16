@@ -27,6 +27,14 @@ python -B -m tools.station
 按键、停止行为和协议见[工作台说明](docs/station.md)。
 切换到下方只读工具前先断开工作台的串口。
 
+### P2 运动与定位
+
+方向盘支持前后、左右、四个斜向及原地左右旋转。悬空时可用
+[十方向复核](docs/motion_matrix.md)检查各路编码器的方向、均速和停顿。
+完成[六面和静置采集](docs/imu_capture.md)后，在惯性测量区载入候选，
+即可对照轮式和 PC 融合的累计航向。可用[生产算法回放](docs/fusion_replay.md)
+复算同一段记录。落地精度另按[外部参考流程](docs/odometry.md)核对。
+
 ## 从串口取得第一份报告
 
 从本目录运行，使用 Python 3.12。将示例端口换成实际端口，输出目录必须是仓外新目录。
@@ -54,7 +62,8 @@ idf.py build
 python tools/qualify.py --build build --inspect
 ~~~
 
-另开 Host 环境即可验证生产源码，无需设备和 SDK。
+另开 Host 环境即可验证生产源码，无需设备和 SDK。完整工作台回归需要
+Node.js 18 或更新版本，无需安装 npm 包。
 
 ~~~bash
 python3 -m pip install -r requirements.txt

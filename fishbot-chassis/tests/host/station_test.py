@@ -17,6 +17,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from tools.station import link, recovery, server
+from tools.station.__main__ import imu_profile
 from tools.station.server import Server
 from tools.telemetry.protocol import Decoder, PAYLOADS
 
@@ -684,10 +685,58 @@ class TestStation(unittest.TestCase):
         self.assertEqual([w[30] for w in self.device.writes], [1, 2, 2, 3])
         self.check_stop()
 
+    def test_poll_keeps_intervening_samples_and_stops_at_boot_change(self):
+        self.start()
+        for n in range(4, 14):
+            self.feed(n)
+        batch = self.app.state()["recent"]
+        self.assertEqual([r["seq"] for r in batch], list(range(6, 14)))
+        self.assertEqual([r["sample"]["cycle"] for r in batch],
+                         list(range(30, 66, 5)))
+        self.assertTrue(all(r["sample"]["boot_id"] == str(BOOT) for r in batch))
+        self.feed(0, boot=BOOT+1)
+        self.assertFalse(self.app.state()["recent"])
+        self.assertFalse(self.device.writes)
+
+    def test_poll_retains_sample_time_demand_and_unmodified_recording(self):
+        self.running()
+        self.app.stop()
+        self.feed(8)
+        batch = self.app.state()["recent"]
+        self.assertEqual(batch[-2]["target"], [100, 0, 0])
+        self.assertEqual(batch[-1]["target"], [0, 0, 0])
+        self.assertNotIn("station_target", batch[-2]["sample"])
+
+    def test_poll_breaks_integration_on_intervening_frame_error(self):
+        self.start()
+        self.app._accept(dict(kind="error"), self.clock)
+        self.feed(4)
+        self.feed(5)
+        batch = self.app.state()["recent"]
+        self.assertEqual([(r["seq"], r["gap"]) for r in batch],
+                         [(4, True), (5, False)])
+        self.assertFalse(self.device.writes)
+
+    def test_profile_reduces_source_to_candidate_and_identity(self):
+        path = Path(self.folder.name) / "profile.json"
+        document = dict(status="candidate", mode="six", commissioned=False,
+                        identity=dict(board="4WD V2"), candidate=dict())
+        path.write_text(json.dumps(dict(document, windows=[1, 2, 3])))
+        self.assertEqual(imu_profile(path), document)
+        for update in [dict(status="accepted"), dict(commissioned=True),
+                       dict(mode="test"), dict(candidate=[0.1]),
+                       dict(candidate=dict(bias=float("nan")))]:
+            path.write_text(json.dumps(dict(document, **update)))
+            with self.assertRaises(ValueError):
+                imu_profile(path)
+        path.write_bytes(b" " * 262145)
+        with self.assertRaises(ValueError):
+            imu_profile(path)
+
     def test_loopback_scope(self):
         self.start(0)
         call = self.serve()
-        for route in ("/", "/station.js", "/station.css"):
+        for route in ("/", "/station.js", "/position.js", "/station.css"):
             status, data = call(route, None)
             self.assertEqual(status, 200)
             self.assertTrue(data)

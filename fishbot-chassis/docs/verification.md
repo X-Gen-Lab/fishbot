@@ -28,6 +28,9 @@
 | 生产编码与独立解码 | `telemetry.encoder` 和 `telemetry.vectors` 对照[定长协议](telemetry.md)的 8 帧和损坏向量 |
 | 串口、归档和分析 | `telemetry.protocol`、`telemetry.capture`、`telemetry.analysis` 验证任意分块、只读、分段、缺口和时间窗 |
 | 本机串口操控 | `command.decode` 检查帧、速度和时限，`chassis.serial` 核对接收与撤销，`station.host` 核对[工作台](station.md)会话 |
+| 工作台方向与定位 | `station.direction` 与 `station.position` 检查十向映射、按键释放、候选匹配和时间对齐。完整回归需 Node.js 18+ |
+| 运动复核 | `commissioning.motion_matrix` 检查[悬空轮反馈](motion_matrix.md)，`commissioning.odometry` 检查[独立参考与 T08 比对](odometry.md) |
+| 惯性测量 | `commissioning.imu_capture` 检查[静置和六面记录](imu_capture.md)，`control.fusion_replay` 以[生产估计器](fusion_replay.md)核对融合回放 |
 | 端到端 | `telemetry.e2e` 用生产运行时、SDK Mock 和 Host，检查五个相位的 M2 缺路及关断、丢帧、过期、积压和回放 |
 | 实机复核器 | `telemetry.session` 注入证据负例。实际数据另按[复测说明](session.md)使用两个独立目录 |
 | 标定与实物验收 | `commissioning.calibration` 与 `commissioning.hardware` 复核来源、有效期、误差、独立审核和证据复用 |

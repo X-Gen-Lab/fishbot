@@ -8,6 +8,7 @@
     <title>FishBot · 四轮底盘工作台</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2048%2048%22%3E%3Crect%20width%3D%2248%22%20height%3D%2248%22%20fill%3D%22%23092f31%22%20rx%3D%2210%22%2F%3E%3Cpath%20fill%3D%22%236deaba%22%20d%3D%22m2%2012%2011%208C23%209%2036%2012%2046%2024%2036%2036%2023%2039%2013%2028L2%2036z%22%2F%3E%3Cpath%20fill%3D%22none%22%20stroke%3D%22%23092f31%22%20stroke-width%3D%222.5%22%20d%3D%22M11%2024h7l3-6%204%2012%203-6h4%22%2F%3E%3Ccircle%20cx%3D%2236%22%20cy%3D%2221%22%20r%3D%222%22%20fill%3D%22%23092f31%22%2F%3E%3C%2Fsvg%3E">
     <link rel="stylesheet" href="./station.css">
+    <script defer src="./position.js"></script>
     <script defer src="./station.js"></script>
 </head>
 <body>
@@ -90,19 +91,26 @@
                 </div>
                 <input id="scale" type="range" min="1" max="311" value="50" aria-label="目标速度">
                 <div class="bar minor mono"><span>1</span><span>311 mm/s</span></div>
+                <p id="diagonalSpeed" class="minor"></p>
             </div>
             <dl id="frameInfo" hidden>
                 <div><dt>启动标识</dt><dd id="bootId">—</dd></div>
                 <div><dt>采样时刻</dt><dd id="stamp">—</dd></div>
             </dl>
             <div id="pad" aria-label="按住方向按钮运行，松开停车">
-                <button data-motion="ccw" disabled><svg class="ico"><use href="#i-turn"/></svg>左旋<kbd>Q</kbd></button>
+                <button data-motion="forward-left" title="W + A 或小键盘 7" disabled><svg class="ico"><use href="#i-arrow"/></svg>左前</button>
                 <button data-motion="forward" disabled><svg class="ico"><use href="#i-arrow"/></svg>前进<kbd>W</kbd></button>
-                <button data-motion="cw" disabled><svg class="ico mirror"><use href="#i-turn"/></svg>右旋<kbd>E</kbd></button>
+                <button data-motion="forward-right" title="W + D 或小键盘 9" disabled><svg class="ico"><use href="#i-arrow"/></svg>右前</button>
                 <button data-motion="left" disabled><svg class="ico left"><use href="#i-arrow"/></svg>左移<kbd>A</kbd></button>
                 <button id="padStop" disabled><svg class="ico"><use href="#i-stop"/></svg>停车</button>
                 <button data-motion="right" disabled><svg class="ico right"><use href="#i-arrow"/></svg>右移<kbd>D</kbd></button>
+                <button data-motion="back-left" title="S + A 或小键盘 1" disabled><svg class="ico"><use href="#i-arrow"/></svg>左后</button>
                 <button data-motion="back" disabled><svg class="ico back"><use href="#i-arrow"/></svg>后退<kbd>S</kbd></button>
+                <button data-motion="back-right" title="S + D 或小键盘 3" disabled><svg class="ico"><use href="#i-arrow"/></svg>右后</button>
+                <div class="turns">
+                    <button data-motion="ccw" disabled><svg class="ico"><use href="#i-turn"/></svg>左旋<kbd>Q</kbd></button>
+                    <button data-motion="cw" disabled><svg class="ico mirror"><use href="#i-turn"/></svg>右旋<kbd>E</kbd></button>
+                </div>
             </div>
             <p id="hint">按住运行，松开停车</p>
             <div class="subhead">当前速度请求 <span id="request">—</span></div>
@@ -120,6 +128,7 @@
                         <option value="speed">轮速反馈</option><option value="duty">电机输出</option>
                         <option value="delta">计数增量</option><option value="voltage">电池电压</option>
                         <option value="gyro">角速度</option><option value="accel">加速度</option>
+                        <option value="heading">累计航向对照</option>
                         <option value="elapsed">周期耗时</option><option value="sonar">超声距离</option>
                     </select>
                     <select id="span" aria-label="时间窗口">
@@ -219,6 +228,13 @@
                 <div>航向 <b id="yaw">—</b>°</div>
             </div>
             <p id="odomInfo" class="minor">仅根据连续有效计数推算</p>
+            <div class="subhead">轮速与 IMU <span id="fusionMode">上位机估计</span></div>
+            <div class="triple compact" id="fusionValues">
+                <div>X <b id="fusionX">—</b>mm</div>
+                <div>Y <b id="fusionY">—</b>mm</div>
+                <div>累计航向 <b id="fusionYaw">—</b>°</div>
+            </div>
+            <button id="compareYaw" type="button">查看累计航向对照</button>
         </article>
         <article id="sensors">
             <div class="bar"><h2><svg class="ico"><use href="#i-sensor"/></svg>惯性测量</h2><span id="imu" class="minor">IMU</span></div>
@@ -226,6 +242,12 @@
             <div class="triple" id="accel"></div>
             <div class="subhead">角速度 <span>rad/s</span></div>
             <div class="triple" id="gyro"></div>
+            <div class="subhead">定位标定 <span id="imuAxis">未载入</span></div>
+            <div class="profile-row">
+                <span class="minor" id="imuBias">只使用轮计数</span>
+                <button type="button" id="loadImu">载入候选</button>
+                <input id="imuFile" type="file" accept=".json" hidden>
+            </div>
         </article>
         <article id="timing">
             <div class="bar"><h2><svg class="ico"><use href="#i-clock"/></svg>控制时序</h2>
@@ -246,6 +268,7 @@
                 <div><dt>首故障</dt><dd id="first">—</dd></div>
                 <div><dt>关断失败</dt><dd id="offFailed">—</dd></div>
                 <div><dt>首个触发通道</dt><dd id="failed">—</dd></div>
+                <div><dt>本次启动丢失事件</dt><dd id="eventDrops">—</dd></div>
             </dl>
         </article>
     </section>

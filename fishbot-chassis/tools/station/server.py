@@ -13,6 +13,7 @@ ASSETS = {
     "/": ("index.html", "text/html"),
     "/index.html": ("index.html", "text/html"),
     "/station.js": ("station.js", "text/javascript"),
+    "/position.js": ("position.js", "text/javascript"),
     "/station.css": ("station.css", "text/css"),
 }
 ACTIONS = {

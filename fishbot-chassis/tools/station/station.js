@@ -33,6 +33,8 @@
     let playback = null;
     let cursorX = null;
     let muted = new Set();
+    let calibration = null;
+    let manualProfile = false;
 
     function showNotice() {
         const duplicate = device.sample?.reason === 8 && device.sample.state === 5 &&
@@ -76,7 +78,7 @@
 
     // Never bridge a reboot, signal gap, invalid endpoint or ambiguous counter.
     // X geometry is nominal and signed only once, on raw socket increments.
-    function sampleFrame(s, prev, identity, health, target) {
+    function sampleFrame(s, prev, identity, health, target, discontinuity = false) {
         const ticks = fresh(s) && validArray(s.applied_ticks, 4) ?
             s.applied_ticks : [];
         const imu = s.imu_status === 0 && (s.sensor_valid & 1) &&
@@ -94,7 +96,7 @@
             accel: imu && validArray(s.accel, 3) ? s.accel : [],
             elapsed: fresh(s) && s.release > 0 && s.sample_us >= s.release ?
                 s.sample_us - s.release : null,
-            delta: [], pos: null, gap: true
+            delta: [], pos: null, gap: true, heading: []
         };
         const old = prev?.s;
         const dt = old ? s.end - old.end : 0;
@@ -102,34 +104,22 @@
             s.segment === old.segment && s.cycle > old.cycle && dt > 0;
         if (old) {
             f.t = prev.t + (joined ? dt / 1e6 : .05);
-            f.gap = !joined || dt > 250000 || !!s.frame_gap ||
+            f.gap = discontinuity || !joined || dt > 110000 || !!s.frame_gap ||
+                (identity && prev.identity && (identity.config !== prev.identity.config ||
+                    identity.git !== prev.identity.git ||
+                    identity.device_id !== prev.identity.device_id)) ||
                 !!s.quality?.length || !!prev.s.quality?.length;
         }
         if (!feedback(s)) return f;
         f.pos = [0, 0, 0];
-        if (!old) return f;
-        if (f.gap || !prev.pos) {
-            ++f.segment;
-            return f;
-        }
-        const dc = s.raw_counts.map((n, i) => (n - old.raw_counts[i]) | 0);
-        if (dc.some(n => n === -2147483648 || Math.abs(n) * 76.159 > 1.5 * dt)) {
-            ++f.segment;
-            f.gap = true;
-            return f;
-        }
-        f.delta = dc;
-        const [a, b, c, d] = dc.map((v, i) => v * (i % 2 ? -1 : 1) * .076159);
-        const forward = (a + b + c + d) / 4;
-        const lateral = (-a + b + c - d) / 4;
-        const turn = (-a + b - c + d) / (4 * 196.5);
-        const [x, y, angle] = prev.pos;
-        const mid = angle + turn / 2;
-        f.pos = [
-            x + Math.cos(mid) * forward - Math.sin(mid) * lateral,
-            y + Math.sin(mid) * forward + Math.cos(mid) * lateral,
-            Math.atan2(Math.sin(angle + turn), Math.cos(angle + turn))
-        ];
+        if (old && !f.gap && prev.pos) {
+            const dc = s.raw_counts.map((n, i) => (n - old.raw_counts[i]) | 0);
+            if (dc.some(n => n === -2147483648 || Math.abs(n) * 76.159 > 1.5 * dt)) {
+                f.gap = true;
+            } else f.delta = dc;
+        } else f.gap = true;
+        if (old && f.gap) ++f.segment;
+        FishBotPosition.advance(f, prev, calibration);
         return f;
     }
 
@@ -167,9 +157,8 @@
         text("bootId", s.boot_id);
         text("stamp", fmt(s.end, 0, " µs"));
         for (const button of motions) {
-            const vector = direction[button.dataset.motion];
             button.classList.toggle("recorded", replay && haveGoal &&
-                vector.some((sign, i) => sign * goal[i] > 0));
+                matchesDirection(direction[button.dataset.motion], goal));
         }
         text("state", states[s.state]);
         $("state").className = "tag mono" + (s.state === 5 ? " warn" :
@@ -190,6 +179,18 @@
         text("yaw", fmt(f?.pos?.[2] * 180 / Math.PI, 2));
         text("odomInfo", !f ? "仅根据连续有效计数推算" : !f.pos ? "缺少有效计数" :
             f.segment ? "分段 " + (f.segment + 1) + " · 中断后归零" : "插座顺序推算 · 未校准");
+        const nav = f?.nav;
+        text("fusionMode", f?.mismatch ? "设备或配置不匹配" : !calibration ? "未载入候选" :
+            !nav ? "等待有效反馈" : nav.used ? "PC 融合 · 候选" : f.gap ? "新段起点" : "本帧仅轮速");
+        $("fusionMode").className = nav?.used ? "active" : f?.mismatch ? "warn" : "";
+        text("fusionX", fmt(nav?.p[0], 2));
+        text("fusionY", fmt(nav?.p[1], 2));
+        text("fusionYaw", fmt(f?.heading[1], 2));
+        const source = calibration?.mode !== "six" ? "静置候选 " :
+            calibration.upright ? "六面轴向 · 静置零偏 " : "六面候选 ";
+        text("imuAxis", calibration ? source + calibration.up.toUpperCase() : "未载入");
+        text("imuBias", !calibration ? "只使用轮计数" :
+            "零偏 " + fmt(calibration.bias * calibration.sign * 1000, 3, " mrad/s"));
         text("imu", ["未识别", "MPU6050", "LSM6DS3TR-C"][s.imu_kind] ?? "IMU");
         for (const channel of ["accel", "gyro"]) {
             axes.forEach((a, i) => text(channel + a, fmt(f?.[channel]?.[i], 3)));
@@ -201,6 +202,8 @@
             fmt(h.p99_us, 0, " µs") : null);
         text("missed", h.missed);
         text("dropped", h.samples_dropped);
+        text("eventDrops", h.events_dropped);
+        $("eventDrops").className = h.events_dropped ? "warn" : "";
         text("heap", fmt(h.heap_min / 1024, 1, " KiB"));
         text("reason", reason(s.reason));
         text("first", h.first_fault ? reason(h.first_reason) + " #" + h.first_cycle :
@@ -231,6 +234,7 @@
         speed: [wheels, "mm/s", 2], duty: [wheels, "%", 1],
         delta: [wheels, "计数", 0], voltage: [["电压"], "V", 3],
         gyro: [axes, "rad/s", 3], accel: [axes, "m/s²", 3],
+        heading: [["轮式", "PC 融合"], "°", 2],
         elapsed: [["周期耗时"], "µs", 0], sonar: [["距离"], "mm", 0]
     };
     const chart = $("chart");
@@ -489,10 +493,16 @@
             s?.state === 5 ? "设备已报告故障，请查看故障记录" :
             !s || stale || !fresh(s) ? "等待最新的设备反馈" :
             !ready && !hold ? "等待四轮静止和有效反馈" :
-            "按住运行，松开停车 · 支持方向键");
+            "按住运行，松开停车 · 相邻方向键可斜移");
         $("padStop").disabled = $("stop").disabled = !online;
+        const axis = diagonalAxis($("speed").valueAsNumber);
+        text("diagonalSpeed", axis ?
+            "斜移 " + fmt(axis * Math.SQRT2, 1) + " · 各轴 " + axis + " mm/s" :
+            "斜移需设置 2 至 311 mm/s");
         for (const btn of motions) {
-            btn.disabled = !ready || (!!hold && btn !== hold.button);
+            const [x, y] = direction[btn.dataset.motion];
+            btn.disabled = !ready || (!!hold && btn !== hold.button) ||
+                (!!x && !!y && !axis);
             btn.classList.toggle("held", btn === hold?.button);
         }
         $("speed").disabled = $("scale").disabled = replay || !!hold;
@@ -568,8 +578,35 @@
 
     const direction = {
         forward: [1, 0, 0], back: [-1, 0, 0], left: [0, 1, 0],
-        right: [0, -1, 0], ccw: [0, 0, 1], cw: [0, 0, -1]
+        right: [0, -1, 0], ccw: [0, 0, 1], cw: [0, 0, -1],
+        "forward-left": [1, 1, 0], "forward-right": [1, -1, 0],
+        "back-left": [-1, 1, 0], "back-right": [-1, -1, 0]
     };
+    function matchesDirection(vector, goal) {
+        // Only an exact diagonal lights a corner. Preserve the original
+        // component indicators for other mixed targets in older records.
+        const [vx, vy] = goal;
+        const corner = vx && Math.abs(vx) === Math.abs(vy);
+        if (vector[2]) return vector[2] * goal[2] > 0;
+        if (corner) return vector[0] * vx > 0 && vector[1] * vy > 0;
+        return (!vector[0] || !vector[1]) && vector[0] * vx + vector[1] * vy > 0;
+    }
+    function diagonalAxis(speed) {
+        // Integer mm/s. A 45° request drives two wheels at twice the
+        // component speed. Round down under both the body and wheel limits.
+        if (!Number.isInteger(speed) || speed < 2 || speed > 311) return 0;
+        return Math.floor(Math.min(speed / Math.SQRT2, 311 / 2));
+    }
+    function velocity(button, speed, epoch) {
+        const [x, y, z] = direction[button.dataset.motion];
+        const linear = x && y ? diagonalAxis(speed) : speed;
+        return {vx: x * linear, vy: y * linear,
+            wz: z * Math.floor(speed / .1965), drive_epoch: epoch};
+    }
+    function expired(op) {
+        return !canDrive() || op.epoch !== device.drive_epoch ||
+            now() - op.last >= 145;
+    }
     function start(button, owner) {
         if (hold || !canDrive()) return;
         const speed = $("speed").valueAsNumber;
@@ -577,17 +614,17 @@
             warn("速度应为 1 至 311 mm/s 的整数。");
             return;
         }
-        const [x, y, z] = direction[button.dataset.motion];
         const epoch = device.drive_epoch;
-        const payload = {vx: x * speed, vy: y * speed,
-            wz: z * Math.floor(speed / .1965), drive_epoch: epoch};
-        const op = {button, owner, epoch, pending: false, last: now()};
+        const payload = velocity(button, speed, epoch);
+        if (!payload.vx && !payload.vy && !payload.wz) return;
+        const op = {button, owner, epoch, speed, payload, pending: false,
+            last: now()};
         hold = op;
         warn("");
         controls();
         async function renew() {
             if (hold !== op) return;
-            if (!canDrive() || op.epoch !== device.drive_epoch || now() - op.last >= 145) {
+            if (expired(op)) {
                 stop();
                 return;
             }
@@ -595,7 +632,7 @@
             op.last = now();
             op.pending = true;
             try {
-                await request("drive", payload);
+                await request("drive", op.payload);
             } catch (err) {
                 if (hold === op) {
                     stop();
@@ -634,10 +671,32 @@
     const keys = {
         ArrowUp: "forward", KeyW: "forward", ArrowLeft: "left", KeyA: "left",
         ArrowRight: "right", KeyD: "right", ArrowDown: "back", KeyS: "back",
-        KeyQ: "ccw", KeyE: "cw"
+        KeyQ: "ccw", KeyE: "cw",
+        Numpad7: "forward-left", Numpad9: "forward-right",
+        Numpad1: "back-left", Numpad3: "back-right"
     };
+    function heldKey(code) {
+        return hold && (code === hold.owner || code === hold.second);
+    }
+    function combine(code) {
+        const pair = [keys[hold.owner], keys[code]];
+        const x = pair.find(key => key === "forward" || key === "back");
+        const y = pair.find(key => key === "left" || key === "right");
+        const corner = x && y &&
+            motions.find(b => b.dataset.motion === x + "-" + y);
+        if (!corner || hold.second || !diagonalAxis(hold.speed) || expired(hold)) {
+            stop();
+            return;
+        }
+        // Update only the next renewal. Never overlap an outstanding
+        // request, change the original epoch, or refresh a deadline here.
+        hold.second = code;
+        hold.button = corner;
+        hold.payload = velocity(corner, hold.speed, hold.epoch);
+        controls();
+    }
     window.addEventListener("keydown", e => {
-        if (e.repeat && e.code === hold?.owner) e.preventDefault();
+        if (e.repeat && heldKey(e.code)) e.preventDefault();
         if (e.isComposing || e.repeat) return;
         if (e.code === "Escape" || (e.code === "Space" && hold)) {
             e.preventDefault();
@@ -648,14 +707,14 @@
             e.target.closest("input,select,textarea,[contenteditable]")) return;
         const button = motions.find(b => b.dataset.motion === keys[e.code]) ||
             (["Enter", "Space"].includes(e.code) && e.target.closest("[data-motion]"));
-        if (button && canDrive()) {
+        if (button && (hold || canDrive())) {
             e.preventDefault();
-            if (hold && e.code !== hold.owner) stop();
-            else start(button, e.code);
+            if (!hold) start(button, e.code);
+            else if (!heldKey(e.code)) combine(e.code);
         }
     });
     window.addEventListener("keyup", e => {
-        if (e.code === hold?.owner) stop();
+        if (heldKey(e.code)) stop();
     });
     for (const event of ["blur", "pagehide"]) {
         window.addEventListener(event, () => stop());
@@ -664,8 +723,8 @@
         if (document.hidden) stop();
     });
     $("padStop").onclick = $("stop").onclick = () => stop(true);
-    $("speed").oninput = () => { $("scale").value = $("speed").value; };
-    $("scale").oninput = () => { $("speed").value = $("scale").value; };
+    $("speed").oninput = () => { $("scale").value = $("speed").value; controls(); };
+    $("scale").oninput = () => { $("speed").value = $("scale").value; controls(); };
 
     function resetData() {
         frames = [];
@@ -689,10 +748,12 @@
             if (ticket !== generation || replay) return;
             networkError = "";
             const changed = device.connected !== next.connected ||
+                (lastSeq != null && next.seq < lastSeq) ||
                 device.port !== next.port || (device.identity && next.identity &&
                     (device.identity.boot_id !== next.identity.boot_id ||
                      device.identity.device_id !== next.identity.device_id));
             if (changed) resetData();
+            if (!manualProfile) calibration = FishBotPosition.profile(next.imu_profile);
             device = next;
             const ports = device.ports || [];
             if (JSON.stringify(ports) !== $("port").dataset.ports) {
@@ -704,11 +765,17 @@
             }
             const s = device.sample;
             if (device.connected && s && device.seq !== lastSeq) {
-                lastSeq = device.seq;
+                const recent = device.recent?.length ? device.recent :
+                    [{seq: device.seq, sample: s, target: device.target}];
                 lastSampleAt = now();
-                frames.push(sampleFrame(s, frames.at(-1), device.identity,
-                    device.health, device.target));
-                if (frames.length > 1300) frames.shift();
+                for (const r of recent) {
+                    if (lastSeq != null && r.seq <= lastSeq) continue;
+                    const gap = r.gap || (lastSeq != null && r.seq !== lastSeq + 1);
+                    frames.push(sampleFrame(r.sample, frames.at(-1), device.identity,
+                        device.health, r.target, gap));
+                    lastSeq = r.seq;
+                    if (frames.length > 1300) frames.shift();
+                }
                 index = frames.length - 1;
                 display();
             } else {
@@ -764,7 +831,7 @@
     // Keep uint64 boot IDs intact even in archives created by older hosts.
     function parseArchive(source) {
         const samples = [];
-        let identity, health, boot;
+        let identity, health, boot, interrupted = false;
         const lines = source.split(/\r?\n/);
         for (const [i, line] of lines.entries()) {
             if (!line.trim()) continue;
@@ -773,6 +840,9 @@
                 row = JSON.parse(line.replace(/("boot_id"\s*:\s*)(\d+)/g, '$1"$2"'));
             } catch {
                 throw new Error("第 " + (i + 1) + " 行的 JSON 格式有误。");
+            }
+            if (row?.kind === "error" || row?.frame_gap || row?.quality?.length) {
+                interrupted = true;
             }
             if (!["sample", "identity", "health"].includes(row?.kind)) continue;
             if (row.version !== 1 || !/^\d+$/.test(row.boot_id)) {
@@ -784,10 +854,12 @@
             }
             if (row.kind === "identity") {
                 identity = row;
-                for (let j = samples.length - 1; j >= 0; --j) {
+                let j = samples.length;
+                while (j && !samples[j-1].identity && samples[j-1].s.boot_id === boot) --j;
+                for (; j < samples.length; ++j) {
                     const f = samples[j];
-                    if (f.s.boot_id !== boot || f.identity) break;
                     f.identity = row;
+                    FishBotPosition.advance(f, samples[j-1], calibration);
                 }
             }
             if (row.kind === "health") health = row;
@@ -798,7 +870,8 @@
                 throw new Error("第 " + (i + 1) + " 行缺少完整的 FB1 采样。");
             }
             samples.push(sampleFrame(row, samples.at(-1), identity, health,
-                row.station_target));
+                row.station_target, interrupted));
+            interrupted = false;
         }
         if (!samples.length) throw new Error("文件中没有可回放的 FB1 采样。");
         return samples;
@@ -809,6 +882,40 @@
         playback = null;
         text("play", "播放");
     }
+
+    $("compareYaw").onclick = () => {
+        $("metric").value = "heading";
+        legend();
+        drawChart();
+    };
+    $("loadImu").onclick = () => {
+        if (!busy && !hold && !stopping) $("imuFile").click();
+    };
+    $("imuFile").onchange = async () => {
+        const file = $("imuFile").files[0];
+        $("imuFile").value = "";
+        if (!file || busy || hold || stopping) return;
+        try {
+            if (file.size > 262144) throw new Error();
+            const profile = FishBotPosition.profile(JSON.parse(await file.text()));
+            if (!profile) throw new Error();
+            if (busy || hold || stopping) return;
+            manualProfile = true;
+            calibration = profile;
+            if (replay) {
+                pause();
+                frames.forEach((f, i) => {
+                    delete f.nav;
+                    delete f.mismatch;
+                    FishBotPosition.advance(f, frames[i-1], calibration);
+                });
+            } else resetData();
+            warn("");
+            display();
+        } catch {
+            warn("无法载入标定，请选择 imu_capture 导出的有效候选 JSON。");
+        }
+    };
 
     function seek(i) {
         index = i;
@@ -917,7 +1024,9 @@
             ...cols("mm_s", wheels), ...cols("ticks", wheels),
             ...cols("accel_m_s2", axes), ...cols("gyro_rad_s", axes),
             "voltage_v", "range_mm", "elapsed_us", "x_mm", "y_mm",
-            "yaw_rad", "state", "reason"])];
+            "yaw_rad", "state", "reason", "wheel_yaw_total_rad",
+            "pc_x_mm", "pc_y_mm", "pc_yaw_total_rad", "pc_used_gyro",
+            "pc_corrected_yaw_rad_s"])];
         const values = (v, labels) => labels.map((_, i) => v?.[i]);
         for (const f of frames) {
             const s = f.s;
@@ -928,7 +1037,9 @@
                 ...values(fresh(s) ? s.applied_ticks : null, wheels),
                 ...values(f.accel, axes), ...values(f.gyro, axes),
                 f.voltage, f.sonar, f.elapsed, ...values(f.pos, axes),
-                s.state, s.reason].map(v => Number.isFinite(v) ? v : "")));
+                s.state, s.reason, f.wheel?.[2], ...values(f.nav?.p, axes),
+                f.nav ? Number(f.nav.used) : null, f.nav?.rate
+            ].map(v => Number.isFinite(v) ? v : "")));
         }
         const link = document.createElement("a");
         link.href = URL.createObjectURL(new Blob(lines, {type: "text/csv"}));

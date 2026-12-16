@@ -201,6 +201,7 @@ h2 .ico { color: var(--green); height: 19px; width: 19px }
     color: var(--green);
 }
 #scale { accent-color: #da6312 }
+#diagonalSpeed { margin-top: 4px; text-align: center; color: var(--green) }
 #pad {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
@@ -227,7 +228,18 @@ h2 .ico { color: var(--green); height: 19px; width: 19px }
 .right { transform: rotate(90deg) }
 .back { transform: rotate(180deg) }
 #pad kbd { position: absolute; top: 3px; right: 5px; font-size: 11px; color: #738c8c }
-#pad [data-motion=back] { grid-column: 2 }
+#pad [data-motion=forward-left] .ico { transform: rotate(-45deg) }
+#pad [data-motion=forward-right] .ico { transform: rotate(45deg) }
+#pad [data-motion=back-left] .ico { transform: rotate(-135deg) }
+#pad [data-motion=back-right] .ico { transform: rotate(135deg) }
+#pad .turns {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: inherit;
+}
+#pad .turns button { flex-direction: row; height: 44px; gap: 6px }
+#pad .turns .ico { width: 19px; height: 19px }
 #padStop { color: #b4321d; background: #fff1ee; border-color: #f1bdb2 }
 #padStop:disabled { opacity: .62 }
 #pad .held, #pad .held kbd { background: #096859; border-color: var(--green); color: white }
@@ -341,6 +353,19 @@ dl div { font-size: 13px; padding: 5px 0; line-height: 1.45 }
 dt { color: var(--sub); white-space: nowrap }
 dd { font-size: 14px; text-align: right; overflow-wrap: anywhere }
 #odomInfo { margin-top: 7px; text-align: center }
+#fusionValues div { background: #eaf6f1 }
+#fusionValues b, #fusionMode.active { color: #016d59 }
+#fusionMode.warn, #eventDrops.warn { color: #904318 }
+#compareYaw {
+    width: 100%;
+    margin-top: 8px;
+    min-height: 29px;
+    color: var(--green);
+    font-size: 12px;
+}
+.profile-row { display: flex; align-items: center; gap: 6px; justify-content: space-between }
+#loadImu { min-height: 29px; font-size: 12px; padding: 4px 8px; flex: none }
+#imuBias { font-variant-numeric: tabular-nums; overflow-wrap: anywhere }
 #sensors { grid-area: sensors }
 #sensors .subhead { margin: 9px 0 3px; font-weight: 400 }
 #sensors .triple div { padding: 0 }
