@@ -478,16 +478,19 @@ static double crawl_bias(const fb_controller_t* c, unsigned i, double target,
         double friction = c->cfg.serial_friction_duty;
         if (c->measured[i])
             return fmin(assisted, friction);
-        /* Use the rising phase to approach breakaway before a long gap.
-         * Keep the relief phase free of the accumulating boost. A silent
-         * encoder still reaches the continuous recovery output. */
+        /* Approach breakaway on alternate ticks. Retain a small preload
+         * between pulses so the wheel does not have to take up the same
+         * backlash each time. A silent encoder still reaches full assist. */
         if (c->crawl[i].gap_us < 220000 && c->cfg.serial_dither_duty) {
-            if (!(c->cycle & 1u))
-                return fmin(mag, friction);
+            double onset = fmin(1., delay / .05);
+            if (!(c->cycle & 1u)) {
+                double hold = onset * .8 * friction;
+                return fmin(fmax(mag, hold), friction);
+            }
             double extra = fmax(0., c->cfg.serial_start_duty - friction -
                                         c->cfg.serial_dither_duty);
-            double pulse = fmin(1., delay / .06) * friction +
-                           fmin(1., fmax(0., (delay - .06) / .08)) * extra;
+            double pulse = onset * friction +
+                           fmin(1., fmax(0., (delay - .05) / .07)) * extra;
             return fmax(mag, pulse);
         }
     }

@@ -518,8 +518,11 @@ static void local_crawl_recoil(void) {
                     assert(sign * r.c.integral[0] < 0);
                     if (r.c.cycle & 1u)
                         assert(mag >= friction + r.c.cfg.serial_dither_duty);
-                    else
+                    else {
+                        assert(mag >=
+                               .8 * friction - r.c.cfg.serial_dither_duty);
                         assert(mag <= friction);
+                    }
                 }
                 if (n == gap + 2 || n == gap + 3) {
                     double peak = r.c.cfg.serial_friction_duty +
