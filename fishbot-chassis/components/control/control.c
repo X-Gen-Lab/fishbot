@@ -501,16 +501,25 @@ static double crawl_bias(const fb_controller_t* c, unsigned i, double target,
 }
 
 /** \brief Alternate short drive and relief intervals at crawl speed.
- *  The pair is symmetric for a fixed request. Taper near zero and the
- *  limit so a persistent lack of feedback still reaches continuous duty.
+ *  Taper near zero and the limit. On sparse counts a second full pulse
+ *  can arrive before feedback from the first. Limit that next interval
+ *  using only this wheel's last confirmed write, never its PI state.
  */
-static double crawl_output(const fb_controller_t* c, double speed, double mag,
-                           double limit) {
+static double crawl_output(const fb_controller_t* c, unsigned i, double speed,
+                           double mag, double limit) {
     double center = fmax(0., fmin(limit, mag));
     double blend = fmin(1., fmax(0., (.020 - speed) * 100.));
     double offset =
         fmin(c->cfg.serial_dither_duty * blend, fmin(center, limit - center));
-    return center + (c->cycle & 1u ? offset : -offset);
+    double output = center + (c->cycle & 1u ? offset : -offset);
+    if (c->cfg.serial_dither_duty &&
+        speed * .04 < c->cfg.g.meters_per_count[i] && !c->measured[i] &&
+        c->crawl[i].gap_us < 250000 && fabs(c->duty[i]) >= limit) {
+        double relief =
+            c->cfg.serial_friction_duty + .5 * c->cfg.serial_dither_duty;
+        output = fmin(output, relief);
+    }
+    return output;
 }
 
 /** \brief           Stage PI state until every channel commits. */
@@ -583,7 +592,7 @@ static bool compute(fb_controller_t* c, uint32_t dt, uint64_t now,
             integral[i] = fmax(-trim, fmin(trim, next));
             double mag = crawl_bias(c, i, target[i], sign * (p + integral[i]));
             duty[i] = g->motor_sign[i] * sign *
-                      crawl_output(c, fabs(target[i]), mag, limit);
+                      crawl_output(c, i, fabs(target[i]), mag, limit);
             c->launch_us[i] = 200000;
             continue;
         }

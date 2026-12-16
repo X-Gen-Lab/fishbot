@@ -428,6 +428,34 @@ static void local_crawl(void) {
     puts("PASS local bidirectional 1 mm/s quantized feedback");
 }
 
+/** \brief Separate breakaway pulses only until the net gap reaches 250 ms. */
+static void local_crawl_pulses(void) {
+    for (int sign = -1; sign <= 1; sign += 2) {
+        fb_rig_t r;
+        arm_local(&r);
+        const fb_calibration_t* g = &r.c.cfg;
+        double relief = g->serial_friction_duty + .5 * g->serial_dither_duty;
+        unsigned reduced = 0;
+        for (unsigned n = 0; n <= 30; ++n) {
+            double previous = fabs(r.c.duty[0]);
+            send(&r, sign * .001);
+            step(&r);
+            assert(r.c.state == FB_RUN && r.writes == 4);
+            double mag = sign * g->motor_sign[0] * r.requested[0];
+            assert(mag >= 0 && mag <= g->serial_start_duty);
+            if (r.c.crawl[0].gap_us >= 250000)
+                assert(mag == g->serial_start_duty);
+            else if (previous == g->serial_start_duty) {
+                assert(mag <= relief);
+                if (mag == relief)
+                    ++reduced;
+            }
+        }
+        assert(reduced && r.c.crawl[0].gap_us == 300000);
+    }
+    puts("PASS local crawl relief and bounded return to continuous output");
+}
+
 /** \brief Dither must not keep clearing the high-duty timer on a jam. */
 static void local_crawl_loss(void) {
     for (int sign = -1; sign <= 1; sign += 2) {
@@ -1647,6 +1675,7 @@ int main(void) {
     local_breakaway();
     local_progress();
     local_crawl();
+    local_crawl_pulses();
     local_crawl_loss();
     local_crawl_backlash();
     local_crawl_recoil();
