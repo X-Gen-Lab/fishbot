@@ -460,6 +460,12 @@ static double crawl_bias(const fb_controller_t* c, unsigned i, double target,
     double age = c->crawl[i].gap_us * 1e-6;
     double speed = fabs(target);
     double step = c->cfg.g.meters_per_count[i];
+    bool ahead = speed * .04 < step && target * c->integral[i] < 0;
+    /* Cut power on the first forward sample, including a return from
+     * backlash. After a multi-count jump allow three ticks of coast. */
+    if (ahead && (target * c->measured[i] > 0 ||
+                  (!c->crawl[i].prior_us && c->crawl[i].gap_us <= 30000)))
+        return 0;
     if (age <= .04 || age * speed <= step)
         return mag;
     double delay = age - fmax(.04, step / speed);
@@ -471,10 +477,7 @@ static double crawl_bias(const fb_controller_t* c, unsigned i, double target,
     /* Below one count per four periods the PI may still be paying off
      * an earlier burst. A returning edge needs no extra kick. Limit a
      * rollback to the friction center, without erasing the elapsed gap. */
-    if (speed * .04 < step && target * c->integral[i] < 0 &&
-        c->crawl[i].gap_us < 250000) {
-        if (target * c->measured[i] > 0)
-            return mag;
+    if (ahead && c->crawl[i].gap_us < 250000) {
         double friction = c->cfg.serial_friction_duty;
         if (c->measured[i])
             return fmin(assisted, friction);
@@ -482,7 +485,7 @@ static double crawl_bias(const fb_controller_t* c, unsigned i, double target,
          * between pulses so the wheel does not have to take up the same
          * backlash each time. A silent encoder still reaches full assist. */
         if (c->crawl[i].gap_us < 220000 && c->cfg.serial_dither_duty) {
-            double onset = fmin(1., delay / .05);
+            double onset = fmin(1., delay / .06);
             if (!(c->cycle & 1u)) {
                 double hold = onset * .8 * friction;
                 return fmin(fmax(mag, hold), friction);
@@ -490,7 +493,7 @@ static double crawl_bias(const fb_controller_t* c, unsigned i, double target,
             double extra = fmax(0., c->cfg.serial_start_duty - friction -
                                         c->cfg.serial_dither_duty);
             double pulse = onset * friction +
-                           fmin(1., fmax(0., (delay - .05) / .07)) * extra;
+                           fmin(1., fmax(0., (delay - .06) / .08)) * extra;
             return fmax(mag, pulse);
         }
     }

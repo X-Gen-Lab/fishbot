@@ -503,6 +503,8 @@ static void local_crawl_recoil(void) {
             arm_local(&r);
             int dir = sign * r.c.cfg.encoder_sign[0];
             for (unsigned n = 0; n <= 24; ++n) {
+                if (n == 1)
+                    r.f.count[1] += 5 * sign * r.c.cfg.encoder_sign[1];
                 if (n == 1 || n == 2)
                     r.f.count[0] += (n == 1 ? 6 : 5) * dir;
                 if (n == 3 || n == gap + 3)
@@ -512,6 +514,12 @@ static void local_crawl_recoil(void) {
                 send(&r, sign * .001);
                 step(&r);
                 assert(r.c.state == FB_RUN && r.writes == 4);
+                if (n >= 2 && n <= 4)
+                    assert(!r.requested[1]);
+                if (n == 5)
+                    assert(sign * r.requested[1] * r.c.cfg.motor_sign[1] > 0);
+                if (n == 2 || n == 3 || n == gap + 3)
+                    assert(!r.requested[0]);
                 if (n >= 17 && n <= 19) {
                     double mag = fabs(r.requested[0]);
                     double friction = r.c.cfg.serial_friction_duty;
