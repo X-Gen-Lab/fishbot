@@ -467,7 +467,21 @@ static double crawl_bias(const fb_controller_t* c, unsigned i, double target,
     /* A rebound followed by a return to the same count is still a gap.
      * Bound time spent waiting for a negative bias to unwind. */
     double ramp = fmin(1., fmax(0., fmin(delay, age - .13) / .08));
-    return fmax(mag + bias, ramp * c->cfg.serial_start_duty);
+    double assisted = fmax(mag + bias, ramp * c->cfg.serial_start_duty);
+    /* Below one count per four periods the PI may still be paying off
+     * an earlier burst. A returning edge needs no extra kick. Limit a
+     * rollback to the friction center, without erasing the elapsed gap. */
+    if (speed * .04 < step && target * c->integral[i] < 0 && age < .25) {
+        if (target * c->measured[i] > 0)
+            return mag;
+        double friction = c->cfg.serial_friction_duty;
+        double rise =
+            c->measured[i] != 0 ? 0 : fmin(1., fmax(0., (age - .17) / .05));
+        double ceiling =
+            friction + rise * (c->cfg.serial_start_duty - friction);
+        assisted = fmin(assisted, ceiling);
+    }
+    return assisted;
 }
 
 /** \brief Alternate short drive and relief intervals at crawl speed.

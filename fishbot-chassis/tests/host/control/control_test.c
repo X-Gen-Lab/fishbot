@@ -493,6 +493,41 @@ static void local_crawl_backlash(void) {
     puts("PASS crawl net progress across backlash and counter wrap");
 }
 
+/** \brief A wheel ahead of demand need not relaunch on a one-count
+ *  rollback. Exercise both dither phases, then a genuine loss of edges.
+ */
+static void local_crawl_recoil(void) {
+    for (int sign = -1; sign <= 1; sign += 2) {
+        for (unsigned gap = 18; gap <= 19; ++gap) {
+            fb_rig_t r;
+            arm_local(&r);
+            int dir = sign * r.c.cfg.encoder_sign[0];
+            for (unsigned n = 0; n <= 24; ++n) {
+                if (n == 1 || n == 2)
+                    r.f.count[0] += (n == 1 ? 6 : 5) * dir;
+                if (n == 3 || n == gap + 3)
+                    r.f.count[0] += dir;
+                if (n == gap + 2)
+                    r.f.count[0] -= dir;
+                send(&r, sign * .001);
+                step(&r);
+                assert(r.c.state == FB_RUN && r.writes == 4);
+                if (n == gap + 2 || n == gap + 3) {
+                    double peak = r.c.cfg.serial_friction_duty +
+                                  r.c.cfg.serial_dither_duty;
+                    assert(sign * r.c.integral[0] < 0);
+                    assert(r.c.crawl[0].gap_us == (n - 2) * FB_PERIOD_US);
+                    assert(fabs(r.requested[0]) <= peak);
+                    if (n == gap + 3)
+                        assert(fabs(r.requested[0]) < .1);
+                }
+            }
+            assert(fabs(r.requested[0]) == r.c.cfg.serial_start_duty);
+        }
+    }
+    puts("PASS local crawl recoil, recovery and both modulation phases");
+}
+
 /** \brief Independent wheel correction, coast, reverse and re-arm. */
 static void local_trim(void) {
     for (int sign = -1; sign <= 1; sign += 2) {
@@ -1594,6 +1629,7 @@ int main(void) {
     local_crawl();
     local_crawl_loss();
     local_crawl_backlash();
+    local_crawl_recoil();
     local_trim();
     local_trim_limits();
     local_crawl_retune();
