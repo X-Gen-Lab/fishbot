@@ -232,6 +232,36 @@ class TestStation(unittest.TestCase):
         self.assertEqual(self.device.writes[0][12:20],
                          struct.pack("<Q", 2060000))
 
+    def test_busy_slot_defers_first_arm_without_renewal(self):
+        self.start()
+        self.app.drive(20, 0, 0, self.epoch)
+        expiry = self.app._expiry
+        self.decoder.feed(b"x" * 119 + b"\n")
+        self.feed(4)
+        self.assertFalse(self.device.writes)
+        self.assertIsNone(self.app._command_deadline)
+        self.assertEqual(self.app._expiry, expiry)
+        self.decoder.feed(b"x" * 100 + b"\n")
+        self.feed(5)
+        self.assertEqual([w[30] for w in self.device.writes], [1])
+        self.assertEqual(self.device.writes[0][12:20],
+                         struct.pack("<Q", 250000))
+        self.app.drive(20, 0, 0, self.epoch)
+        self.decoder.feed(b"x" * 119 + b"\n")
+        self.feed(6, 2, after_grant=True)
+        self.assertEqual([w[30] for w in self.device.writes], [1, 2])
+
+    def test_busy_slot_respects_release(self):
+        self.start()
+        self.app.drive(20, 0, 0, self.epoch)
+        self.decoder.feed(b"x" * 101 + b"\n")
+        self.feed(4)
+        self.assertFalse(self.device.writes)
+        self.app.stop()
+        self.feed(5)
+        self.assertEqual([w[30] for w in self.device.writes], [3])
+        self.check_stop()
+
     def test_deferred_arm_respects_release(self):
         self.start()
         self.app.drive(20, 0, 0, self.epoch)

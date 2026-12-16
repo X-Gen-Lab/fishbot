@@ -22,9 +22,23 @@ HOLD_SECONDS = .150
 COMMAND_TTL_US = 200000
 ZERO = (0, 0, 0)
 HEADER = struct.Struct("<4sQQIhhhBB")
-# At 115200 8N1 the sample and the response take ~31 ms on the wire.
-# The device consumes the request on the next control release.
-ROUND_TRIP_US = ((323 + HEADER.size + 4) * 10_000_000 + 115199) // 115200
+BAUD = 115200
+SLOT_US = 50000
+
+
+def _wire_us(size):
+    """Time for size bytes at 8N1, rounded up to whole microseconds."""
+    return (size * 10_000_000 + BAUD - 1) // BAUD
+
+
+# One sample and one response, plus a control release at the receiver.
+ROUND_TRIP_US = _wire_us(323 + HEADER.size + 4)
+
+
+def _busy_slot(old, row, period):
+    """Auxiliary records can queue ahead of the sample on the same UART."""
+    extra = row["offset"] - old["offset"] - old["length"]
+    return _wire_us(extra) + ROUND_TRIP_US + period >= SLOT_US
 
 
 def _arm_in_transit(old, row, elapsed, period):
@@ -36,7 +50,7 @@ def _arm_in_transit(old, row, elapsed, period):
     # A buffered USB read can deliver the ARM source sample late. Bound
     # this case by the same host interval and one 20 Hz device slot.
     return (device_us <= budget_us or
-            (row["cycle"] - old["cycle"] <= 5 and device_us <= 50000
+            (row["cycle"] - old["cycle"] <= 5 and device_us <= SLOT_US
              and 0 <= elapsed <= budget_us / 1e6))
 
 
@@ -253,8 +267,11 @@ class Link:
                 return
             # Wait only before the first ARM. A deferred IDLE frame never
             # renews the operator's hold or retries a pending request.
-            if self._phase is None and row.get("arm_deferred"):
-                return
+            if self._phase is None:
+                period = self._identity["period_us"]
+                if (row.get("arm_deferred") or
+                        (old and _busy_slot(old, row, period))):
+                    return
             self._last_cycle = row["cycle"]
             if self._phase is None:
                 self._write(ARM)
